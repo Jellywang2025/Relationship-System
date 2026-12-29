@@ -290,6 +290,73 @@ def test_concurrent_roles_keep_group_scoring_independent_of_title_boundaries():
     assert (result.split, result.dates, result.groups, result.ranks) == (1, 4, 2, 2)
 
 
+@pytest.mark.parametrize(
+    ("separator", "action", "issue"),
+    [
+        ("、", "兼", None),
+        ("、苇砚科审计员、", "兼", None),
+        ("、", "兼袅汀处主管", "action"),
+        ("、任", "兼", "dates"),
+        ("、2019年1月任", "兼", "dates"),
+    ],
+)
+def test_evidence_for_listed_concurrent_post(monkeypatch, separator, action, issue):
+    org, title = "鹭瓷处", "专员"
+    source = f"{PERSON}，2013年2月至2016年8月任澄荻室主任，兼袅汀处主管{separator}{org}{title}。"
+    raw = response(prediction(org, title, source_quote=source, action=action, is_concurrent=True))
+    draft = Extraction.model_validate(raw)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(raw))
+    extracted = evaluation.extract(local_settings(), source, MeteredPace(0))
+    expected = [fact(org, title)] if issue is None else []
+    score = measure(material(expected, source), draft, extracted.draft, "{}")
+
+    assert score.activities[0]["evidence_issues"] == ([issue] if issue else [])
+    if issue:
+        assert extracted.draft is None
+    else:
+        assert extracted.attempts == 1
+        assert (score.split, score.dates) == (1, 2)
+        assert score.activities[0]["source_span"] == (source.index(org), source.index(title) + 2)
+
+
+@pytest.mark.parametrize(
+    ("org", "clause", "title", "action", "issue"),
+    [
+        ("绮栎书院", "在{org}脱产研修，身份为榛青班学员", "榛青班学员", "脱产研修", None),
+        ("绮栎书院", "在{org}窑艺班培训，任研修学员", "研修学员", "培训", None),
+        ("绮栎书院窑艺班", "在{org}学习，身份是学员", "学员", "学习", None),
+        ("绮栎书院", "在{org}以学员身份集中进修", "学员", "集中进修", None),
+        ("绮栎书院", "在{org}进修，为培训学员", "培训学员", "进修", None),
+        ("绮栎书院", "在{org}后赴靛石学院窑艺班培训，任学员", "学员", "培训", "activity"),
+        ("绮栎书院", "在{org}参访，同行者身份为榛青班学员", "学员", None, "activity"),
+        ("绮栎书院", "同行者在{org}脱产研修，身份为学员", "学员", "研修", "activity"),
+        ("绮栎书院", "在{org}集中进修；身份为学员", "学员", "进修", "activity"),
+        ("绮栎书院", "在{org}学习，身份为学员。另有研修", "学员", "研修", "action"),
+    ],
+)
+def test_evidence_for_explicit_training_identity(monkeypatch, org, clause, title, action, issue):
+    source = f"{PERSON}，2013年2月至2016年8月{clause.format(org=org)}。"
+    raw = response(
+        prediction(org, title, source_quote=source, action=action, record_kind="training")
+    )
+    draft = Extraction.model_validate(raw)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(raw))
+    extracted = evaluation.extract(local_settings(), source, MeteredPace(0))
+    expected = [fact(org, title, kind="training")] if issue is None else []
+    score = measure(material(expected, source), draft, extracted.draft, "{}")
+
+    assert score.activities[0]["evidence_issues"] == ([issue] if issue else [])
+    if issue:
+        assert extracted.draft is None
+    else:
+        assert extracted.attempts == 1
+        assert (score.split, score.dates) == (1, 2)
+        assert evaluation.locate_activity(source, org, title, None, None) == evaluation.Activity(
+            (source.index(org), source.index(org) + len(org)),
+            (source.index(title), source.index(title) + len(title)),
+        )
+
+
 def test_unrelated_units_and_roles_in_one_quote_cannot_be_joined():
     other = "洛榆县水利局"
     source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长、兼任{other}局长。"

@@ -49,6 +49,15 @@ APPOINTMENT_LINK = re.compile(
 )
 SECRETARY_LINK = re.compile(r"[\u3400-\u9fff]{2,5}(?:同志)?的?")
 STUDY_LINK = re.compile(r"\s*[（(]?(?:参加|就读于)?[^。；;，,\n]{1,32}班[）)]?\s*")
+STUDY_CLASS = (
+    r"(?:(?:(?![在赴到与]|学院|学校|大学|书院|中心|机构|转入|调入)[\u3400-\u9fff]){1,16}班)?"
+)
+STUDY_ACTION = r"(?:脱产|集中|全日制|在职)?(?:学习|进修|培训|研修|就读)"
+STUDY_IDENTITY = re.compile(rf"{STUDY_CLASS}(?:研修|进修|培训)?(?:学员|学生|研究生)")
+STUDY_BEFORE_IDENTITY = re.compile(
+    rf"{STUDY_CLASS}{STUDY_ACTION}[\s，,]*(?:身份[为是]|担任|任|为){STUDY_CLASS}"
+)
+STUDY_AFTER_IDENTITY = re.compile(rf"身份\s*{STUDY_ACTION}")
 SHARED_DATE_PREFIX = re.compile(r"任职|任|担任|出任|就职|工作|就读|[到在](?=[\u3400-\u9fff])")
 PROMPT = """从用户提供的公开中文履历逐条摘录事实，只返回 JSON。
 每个任职或学习活动一条，连续升迁与同期不同职务分别记录；只提取履历主体本人的经历。
@@ -177,6 +186,7 @@ class Appointment:
     role: tuple[int, int]
     text: str
     shared_dates: str
+    shared_action: tuple[int, str] | None = None
 
 
 def appointment_mentions(fragment: str, org: str | None, title: str) -> Iterator[Appointment]:
@@ -206,10 +216,22 @@ def appointment_mentions(fragment: str, org: str | None, title: str) -> Iterator
         right = next(
             (boundary.start() for boundary in breaks if boundary.start() >= end), len(fragment)
         )
-        continuation = separator is not None and (
-            separator[0] == "、"
-            or (first_word is not None and re.fullmatch(CO_APPOINTMENT, first_word[0]) is not None)
+        independent_start = rf"\s*(?:任|担任|出任|就任|{OTHER_SUBJECT})"
+        listed = separator is not None and separator[0] == "、"
+        continuation = (listed and not re.match(independent_start, fragment[left:right])) or (
+            first_word is not None and re.fullmatch(CO_APPOINTMENT, first_word[0]) is not None
         )
+        shared_action = None
+        if listed and continuation:
+            leader = next(
+                (boundary for boundary in reversed(previous[:-1]) if boundary[0] != "、"), None
+            )
+            if leader and (action := re.search(r"兼任?$", leader[0])):
+                earlier = fragment[leader.end() : left]
+                if DATE.search(earlier) or re.search(rf"[，,]|、{independent_start}", earlier):
+                    continuation = False
+                else:
+                    shared_action = (leader.start() + action.start(), action[0])
         if not continuation and re.match(rf"\s*{OTHER_SUBJECT}", fragment[left:right]):
             continue
         if org is None:
@@ -230,18 +252,32 @@ def appointment_mentions(fragment: str, org: str | None, title: str) -> Iterator
                     and STUDY_LINK.fullmatch(link)
                 )
             ):
-                direct.append(unit)
+                direct.append((unit, right))
+            elif left <= unit.start() and STUDY_IDENTITY.fullmatch(title):
+                prefix = DATE.sub("", fragment[left : unit.start()])
+                if re.fullmatch(r"[\s自从于至到起—–－～~-]*[在赴到于]\s*", prefix):
+                    suffix = STUDY_AFTER_IDENTITY.match(fragment, end, right)
+                    if STUDY_BEFORE_IDENTITY.fullmatch(link) and re.match(
+                        r"\s*(?:[，,]|$)", fragment[end:right]
+                    ):
+                        direct.append((unit, end))
+                    elif suffix and re.fullmatch(rf"以{STUDY_CLASS}", link):
+                        direct.append((unit, suffix.end()))
         if (
             not direct
             and continuation
             and re.fullmatch(rf"\s*(?:{CO_APPOINTMENT})?\s*", fragment[left:start])
         ):
             before = previous[-2].end() if len(previous) >= 2 else 0
-            direct = [unit for unit in units if before <= unit.start() < left]
+            direct = [(unit, right) for unit in units if before <= unit.start() < left]
         if direct:
-            unit = direct[-1]
+            unit, stop = direct[-1]
             yield Appointment(
-                unit.span(), (start, end), fragment[left:right], shared if continuation else ""
+                unit.span(),
+                (start, end),
+                fragment[left:stop],
+                shared if continuation else "",
+                shared_action,
             )
 
 
@@ -310,21 +346,19 @@ def evidence_issues(tenure: ExtractedTenure, raw_text: str) -> list[str]:
     if not citations:
         return ["quote"]
     mentions = [
-        mention
+        (mention, left - offset)
         for offset, fragment in activity_spans(raw_text)
         for mention in appointment_mentions(fragment, tenure.raw_org_name, tenure.title)
-        if any(
-            left <= offset + mention.org[0] and offset + mention.role[1] <= right
-            for left, right in citations
-        )
+        for left, right in citations
+        if left <= offset + mention.org[0] and offset + mention.role[1] <= right
     ]
     if not mentions:
         return ["activity"]
     start, end = date_value(tenure.start_text), date_value(tenure.end_text)
     current = tenure.end_text in OPEN_END
     date_mentions = [
-        mention
-        for mention in mentions
+        (mention, quote_start)
+        for mention, quote_start in mentions
         if all(value is None or value in quote for value in (tenure.start_text, tenure.end_text))
         and (tenure.start_text is None or start is not None)
         and (tenure.end_text is None or end is not None or current)
@@ -334,7 +368,15 @@ def evidence_issues(tenure: ExtractedTenure, raw_text: str) -> list[str]:
         return ["dates"]
     if tenure.action is not None and (
         tenure.action not in quote
-        or not any(tenure.action in mention.text for mention in date_mentions)
+        or not any(
+            tenure.action in mention.text
+            or (
+                mention.shared_action is not None
+                and quote_start <= mention.shared_action[0]
+                and mention.shared_action[1].startswith(tenure.action)
+            )
+            for mention, quote_start in date_mentions
+        )
     ):
         return ["action"]
     return []
