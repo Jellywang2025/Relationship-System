@@ -278,26 +278,25 @@ def leads(lead: Job, junior: Job) -> bool:
     return lead.role == "top_leader" or 0 < (junior.rank or 0) < (lead.rank or 0)
 
 
-def explicit(aide: Job, principal: Person, name_owners: dict[str, set[str]]) -> bool:
+def explicit(aide: Job, owner: Person, principal: Person, name_owners: dict[str, set[str]]) -> bool:
     if aide.principal:
         return name_owners.get(aide.principal) == {principal.id}
     title = aide.title or ""
-    # 无结构化服务对象时，只看职务本身或秘书/助理这段活动的同句原文。
-    quotes = (
-        re.split(r"[。！？；;\n]", aide.quote or "") if re.search(r"(?:秘书|助理)$", title) else []
-    )
-    text = " ".join([title, *(part for part in quotes if title in part)])
-    return any(
-        name_owners[name] == {principal.id}
-        and re.search(
-            r"(?:^|任|为|担任|出任|兼任|[，。；：\s])"
-            + re.escape(name)
-            + r"(?:同志)?(?:的)?(?:专职|工作|机要)?(?:秘书(?!长)|助理)",
-            text,
-        )
-        for name in principal.names
-        if name in text
-    )
+    quote = aide.quote or ""
+    for name in principal.names:
+        if (name not in title and name not in quote) or name_owners[name] != {principal.id}:
+            continue
+        service = re.escape(name) + r"(?:同志)?的?(?:专职|工作|机要)?(?:秘书(?!长)|助理)"
+        if re.fullmatch(r"(?:担任|任|为)?\s*" + service, title):
+            return True
+        if not re.search(r"(?:秘书|助理)$", title):
+            continue
+        for own_name in owner.names:
+            pattern = r"(?:^|[。！？；，、;\n]\s*)" + re.escape(own_name)
+            pattern += r"(?:同志)?(?:曾|兼)?(?:担任|任|为)\s*" + service
+            if name_owners[own_name] == {owner.id} and re.search(pattern, quote):
+                return True
+    return False
 
 
 def implicit(aide: Job, lead: Job) -> bool:
@@ -329,7 +328,7 @@ def secretary_matches(
     history: list[Segment] = []
     inferred: dict[tuple[str, str], list[Segment]] = defaultdict(list)
     for job in left:
-        direct = explicit(job, lead, names)
+        direct = explicit(job, aide, lead, names)
         matches = []
         for leader_post in right:
             if not direct and not implicit(job, leader_post):
@@ -422,7 +421,8 @@ def coworker_matches(found: Matches, left: list[Job], right: list[Job], threshol
         blocked = [
             part.period
             for part in same_jobs
-            if (shared := matching_region(part.a, part.b)) and shared.key == key
+            if ((shared := matching_region(part.a, part.b)) and shared.key == key)
+            or (part.a.city and part.a.city.key == key and same(part.a.city, part.b.city))
         ]
         parts = distinct_periods(matches, blocked)
         months = sum_months(parts)
@@ -461,7 +461,6 @@ def steps(jobs: list[Job]) -> list[tuple[Job, Job]]:
         if a.period
         and not a.current
         and b.start is not None
-        and a.end_precision == "month"
         and a.period.start < b.start
         and a.period.end <= b.start
     ]
@@ -568,9 +567,13 @@ def follow_matches(
                             ],
                         )
                 # 直属凭据取单位内明确主官和级差，或有方向的秘书/幕僚历史。
+                junior_post = part.b if reverse else part.a
                 direct = part in aide_history or (
                     part in team
                     and lead_post.role == "top_leader"
+                    and junior_post.role == "deputy_leader"
+                    and junior_post.org is not None
+                    and junior_post.org.kind == "leadership_body"
                     and 0 < (old.rank or 0) < (lead_post.rank or 0)
                 )
                 if not direct or not 0 < (old.rank or 0) < (new.rank or 0):

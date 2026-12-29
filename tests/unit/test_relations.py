@@ -10,6 +10,117 @@ def read(client, path, **params):
     return response.json()
 
 
+def add_tenure(client, person, title, start, end, **fields):
+    return post(
+        client, f"/officials/{person}/tenures", title=title, start_ym=start, end_ym=end, **fields
+    )
+
+
+def test_secretary_evidence_stays_with_its_subject(instance):
+    with instance.client() as client:
+        instance.login(client)
+        a, b = [post(client, "/officials", name=name)["id"] for name in ("李甲", "陈丙")]
+        add_tenure(
+            client,
+            a,
+            "办公室秘书",
+            201801,
+            202012,
+            source_quote="李甲任办公室秘书，王乙任陈丙的秘书。",
+        )
+        assert read(client, f"/officials/{a}/relations") == {"items": []}
+        add_tenure(client, a, "秘书", 202101, 202112, source_quote="李甲曾任陈丙的秘书。")
+        (edge,) = read(client, f"/officials/{a}/relations")["items"]
+        assert edge["matched_rules"] == ["SECRETARY_AIDE"]
+        assert edge["evidence"][0]["principal_id"] == b
+
+
+def test_rank_difference_alone_cannot_turn_coworker_promotion_into_following(instance):
+    with instance.client() as client:
+        instance.login(client)
+        a, b = [post(client, "/officials", name=name)["id"] for name in ("档案员甲", "主管乙")]
+        office = post(client, "/orgs", name="合成档案局", node_type="org")["id"]
+        add_tenure(client, a, "档案员", 201801, 202012, org_node_id=office, rank_level=4)
+        add_tenure(
+            client,
+            b,
+            "主官",
+            201801,
+            202012,
+            org_node_id=office,
+            rank_level=7,
+            role_type="top_leader",
+        )
+        add_tenure(client, a, "档案主管", 202101, 202312, org_node_id=office, rank_level=5)
+        (edge,) = read(client, f"/officials/{a}/relations")["items"]
+        assert edge["matched_rules"] == ["CO_ORG_TEAM"]
+
+
+def test_year_end_does_not_hide_transfer_with_precise_later_appointments(instance):
+    with instance.client() as client:
+        instance.login(client)
+        cities = [
+            post(client, "/orgs", name=name, node_type="region", region_level="city")["id"]
+            for name in ("合成旧市", "合成新市")
+        ]
+        old, senior_new, junior_new = [
+            post(client, "/orgs", name=name, node_type="org", region_id=region)["id"]
+            for name, region in zip(
+                ("合成旧局", "合成新一局", "合成新二局"),
+                (cities[0], cities[1], cities[1]),
+                strict=True,
+            )
+        ]
+        a, b = [post(client, "/officials", name=name)["id"] for name in ("赴任甲", "赴任乙")]
+        add_tenure(client, a, "原职", 201801, 2020, org_node_id=old, rank_level=4)
+        add_tenure(client, b, "原主官", 201801, 2020, org_node_id=old, rank_level=7)
+        add_tenure(client, b, "先任", 202101, 202312, org_node_id=senior_new, rank_level=7)
+        add_tenure(client, a, "后任", 202106, 202312, org_node_id=junior_new, rank_level=4)
+        (edge,) = read(client, f"/officials/{a}/relations")["items"]
+        follows = [proof for proof in edge["evidence"] if proof["rule"] == "FOLLOW_PROMOTION"]
+        assert [proof["follow_lag_months"] for proof in follows] == [5]
+
+
+def test_county_co_working_months_do_not_count_again_in_the_parent_city(instance):
+    with instance.client() as client:
+        instance.login(client)
+        city = post(client, "/orgs", name="合成市", node_type="region", region_level="city")["id"]
+        offices = []
+        for suffix in ("甲", "乙"):
+            county = post(
+                client,
+                "/orgs",
+                name=f"合成{suffix}县",
+                node_type="region",
+                region_level="county",
+                parent_id=city,
+            )["id"]
+            offices.append(
+                post(client, "/orgs", name=f"合成{suffix}局", node_type="org", region_id=county)[
+                    "id"
+                ]
+            )
+        a, b = [post(client, "/officials", name=name)["id"] for name in ("共事甲", "共事乙")]
+        add_tenure(client, a, "甲职务", 202001, 202012, org_node_id=offices[0])
+        add_tenure(client, b, "乙职务", 202001, 202012, org_node_id=offices[0])
+        add_tenure(client, b, "乙兼任", 202001, 202012, org_node_id=offices[1], is_concurrent=True)
+        (edge,) = read(client, f"/officials/{a}/relations")["items"]
+        assert edge["matched_rules"] == ["CO_ORG_TEAM"]
+
+
+def test_archive_refreshes_active_groups_across_the_month_boundary(instance, monkeypatch):
+    with instance.client() as client:
+        instance.login(client)
+        monkeypatch.setattr("backend.relations.current_month", lambda: 201801)
+        a = post(client, "/officials", name="在任甲")["id"]
+        add_tenure(client, a, "职务一", 201801, None, is_current=True, rank_level=5)
+        add_tenure(client, a, "职务二", 201801, None, is_current=True, rank_level=4)
+        assert not read(client, f"/officials/{a}")["tenure_groups"]
+        monkeypatch.setattr("backend.relations.current_month", lambda: 201802)
+        (group,) = read(client, f"/officials/{a}")["tenure_groups"]
+        assert group["max_rank_level"] == 5
+
+
 def test_certain_parallel_periods_group_and_same_month_without_evidence_stays_separate(instance):
     with instance.client() as client:
         instance.login(client)
@@ -85,6 +196,17 @@ def test_ac09_graph_filters_evidence_and_paths_use_only_shortest_forward_order(i
         (result,) = read(client, "/paths", from_id=right, to_id=left)["paths"]
         assert [row["id"] for row in result["nodes"]] == [right, middle, left]
         assert [edge["evidence"][0]["start_ym"] for edge in result["edges"]] == [202101, 202001]
+        assert (
+            read(
+                client,
+                "/paths",
+                from_id=right,
+                to_id=left,
+                start_ym=202001,
+                end_ym=202012,
+            )["paths"]
+            == []
+        )
         suspected = post(
             client,
             "/manual-relations",

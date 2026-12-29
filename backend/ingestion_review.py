@@ -10,13 +10,14 @@ from backend.ingestion_extract import Extraction, covers_dates, date_value, prop
 from backend.ingestion_sources import hint_score
 from backend.record_orgs import add_alias, write_org
 from backend.record_routes import write_group
-from backend.record_store import one, register_short_name
-from backend.records import apply_facts, official_row
+from backend.record_store import affected_officials, one, register_short_name
+from backend.records import apply_facts, facts_changed, official_row
 from backend.records_models import (
     GroupInput,
     Input,
     Name,
     OrgInput,
+    Rank,
     Status,
     TenureInput,
     new_id,
@@ -46,6 +47,7 @@ class ReviewTenure(TenureInput):
     new_org: OrgInput | None = None
     confirm_date_evidence: bool = False
     confirm_role_change: bool = False
+    expected_rank_level: Rank | None = None
 
 
 class ProfileValues(Input):
@@ -167,9 +169,10 @@ def tenure_change(
     row: TenureInput,
     *,
     consider_role: bool = False,
-) -> tuple[str, str | None]:
+    expected_rank: int | None = None,
+) -> tuple[str, str | None, int | None]:
     if not official_id:
-        return "added", None
+        return "added", None, None
     start, precision = normalize_month(
         row.start_ym, row.start_precision or row.date_precision, last=1
     )
@@ -177,7 +180,7 @@ def tenure_change(
     old = conn.execute(
         """
         SELECT id, end_ym, is_current, is_manually_edited, org_node_id, source_quote,
-            role_type, explicit_principal_name FROM tenures
+            role_type, explicit_principal_name, rank_level FROM tenures
         WHERE official_id=? AND record_kind=? AND title=? AND start_ym IS ? AND start_precision=?
           AND ((org_node_id IS NOT NULL AND org_node_id=?)
             OR ((org_node_id IS NULL OR ? IS NULL)
@@ -196,12 +199,16 @@ def tenure_change(
         ),
     ).fetchall()
     if len(old) > 1:
-        return "ambiguous", None
+        return "ambiguous", None, None
     if not old:
-        return "added", None
+        return "added", None, None
     previous = old[0]
+    old_rank = previous["rank_level"]
     if start is None and row.source_quote != previous["source_quote"]:
-        return "ambiguous", None
+        return "ambiguous", None, None
+    if expected_rank is not None and old_rank != expected_rank:
+        return "conflict", None, old_rank
+    rank_changed = expected_rank is not None and old_rank != row.rank_level
     closing = row.end_ym is not None and previous["end_ym"] is None
     role_changed = consider_role and (
         row.role_type != previous["role_type"]
@@ -211,20 +218,21 @@ def tenure_change(
         )
     )
     if previous["org_node_id"] and not row.org_node_id and (closing or role_changed):
-        return "unresolved_org", None
+        return "unresolved_org", None, old_rank
     end, _ = normalize_month(row.end_ym, row.end_precision or row.date_precision, last=12)
     if not closing and (
         end != previous["end_ym"] or row.is_current != bool(previous["is_current"])
     ):
-        return "conflict", None
+        return "conflict", None, old_rank
     needs_org = row.org_node_id is not None and previous["org_node_id"] is None
-    if not (closing or needs_org or role_changed):
-        return "same", None
+    if not (closing or needs_org or role_changed or rank_changed):
+        return "same", None, old_rank
     if previous["is_manually_edited"]:
-        return "manual", None
+        return "manual", None, old_rank
     if closing:
-        return "closed", previous["id"]
-    return ("canonicalized" if needs_org else "role_update"), previous["id"]
+        return "closed", previous["id"], old_rank
+    change = "canonicalized" if needs_org else "role_update" if role_changed else "rank_update"
+    return change, previous["id"], old_rank
 
 
 def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | None) -> dict | None:
@@ -275,10 +283,11 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
         )
         warning = date_warning(row)
         change = None
+        existing_rank = None
         if warning != "日期格式不正确":
-            change = tenure_change(
+            change, _, existing_rank = tenure_change(
                 conn, suggested_target, row, consider_role=row.role_type != "other"
-            )[0]
+            )
         rows.append(
             {
                 **row.model_dump(exclude={"source_doc_id", "tenure_group_id"}),
@@ -286,6 +295,7 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
                 "org_choices": choices,
                 "date_warning": warning,
                 "change": change,
+                "existing_rank_level": existing_rank,
                 "principal_candidate": principal,
                 "principal_supported": bool(supported_principal),
                 "action": extracted.action,
@@ -355,9 +365,12 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
             for row in checks["tenures"]
         ]
     facts = []
+    affected_orgs = set()
     indexed_ids: dict[int, str] = {}
     seen = set()
     for index, row in enumerate(rows):
+        if row.expected_rank_level is not None and "rank_level" not in row.model_fields_set:
+            raise HTTPException(422, "请提供核对后的职级")
         quote = row.source_quote
         if not quote or not quote.strip() or quote not in source["raw_text"]:
             raise HTTPException(422, "每段履历须引用此条资料中的原文")
@@ -373,6 +386,8 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         ):
             raise HTTPException(422, "请定位该职务对应的日期原文，或展开该段确认核对后的日期")
         resolve_organization(conn, row)
+        if row.org_node_id and (row.new_org or row.remember_alias):
+            affected_orgs.add(row.org_node_id)
         identity = (
             row.record_kind,
             row.org_node_id or row.raw_org_name,
@@ -382,8 +397,12 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         if identity in seen:
             raise HTTPException(422, "同一次审核包含重复的履历段")
         seen.add(identity)
-        change, existing = tenure_change(
-            conn, identifier, row, consider_role=row.confirm_role_change
+        change, existing, _ = tenure_change(
+            conn,
+            identifier,
+            row,
+            consider_role=row.confirm_role_change,
+            expected_rank=row.expected_rank_level,
         )
         if change == "unresolved_org":
             raise HTTPException(409, "已有同名履历已绑定标准机构，请选定这段履历的机构再更新")
@@ -407,6 +426,8 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                 update["role_type"] = row.role_type
                 if "explicit_principal_name" in row.model_fields_set:
                     update["explicit_principal_name"] = row.explicit_principal_name
+            if row.expected_rank_level is not None:
+                update["rank_level"] = row.rank_level
             facts.append(update)
         else:
             tenure_id = new_id()
@@ -421,6 +442,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                             "new_org",
                             "confirm_date_evidence",
                             "confirm_role_change",
+                            "expected_rank_level",
                         }
                     ),
                     "id": tenure_id,
@@ -459,6 +481,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
     )
     for group in groups:
         write_group(conn, identifier, new_id(), group, update=False)
+    facts_changed(conn, affected_officials(conn, affected_orgs) - {identifier})
     conn.execute(
         """
         UPDATE ingestion_tasks SET status='committed', official_id=?, commit_signature=?, display_name=?,

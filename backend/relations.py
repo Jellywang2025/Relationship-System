@@ -2,9 +2,14 @@
 
 import json
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from sqlite3 import Connection
 
+from fastapi import Request
+
+from backend.db import read_db, write_db
 from backend.record_store import wire
 from backend.records_models import current_month, month_index
 from backend.relations_rules import POLICY, Job, Org, Person, evaluate, explicit
@@ -200,7 +205,7 @@ class Candidates:
                     continue
                 for name in names:
                     for identifier in self.name_owners.get(name, ()):
-                        if explicit(job, people[identifier], self.name_owners):
+                        if explicit(job, person, people[identifier], self.name_owners):
                             self.keys[person.id].add(("principal", person.id, identifier))
                             self.keys[identifier].add(("principal", person.id, identifier))
         for identifier, keys in self.keys.items():
@@ -214,6 +219,19 @@ class Candidates:
 def clock_matches(conn: Connection, month: int) -> bool:
     row = conn.execute("SELECT evaluation_month,policy_digest FROM relation_clock").fetchone()
     return row is not None and tuple(row) == (month, POLICY_DIGEST)
+
+
+@contextmanager
+def relation_snapshot(request: Request) -> Iterator[Connection]:
+    """在读取任何派生任期或关系之前，应用常驻实例的跨月更新。"""
+    with read_db(request) as conn:
+        if clock_matches(conn, current_month()):
+            yield conn
+            return
+    with write_db(request) as conn:
+        recompute(conn, set())
+    with read_db(request) as conn:
+        yield conn
 
 
 def recompute(conn: Connection, official_ids: set[str], *, force: bool = False) -> None:

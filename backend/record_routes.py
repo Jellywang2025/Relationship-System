@@ -28,6 +28,7 @@ from backend.records_models import (
     now,
     parse,
 )
+from backend.relations import relation_snapshot
 
 router = APIRouter(prefix="/api")
 
@@ -68,7 +69,7 @@ def split_profile(payload: dict) -> tuple[dict, dict]:
 
 @router.get("/officials")
 def list_officials(request: Request):
-    with read_db(request) as conn:
+    with relation_snapshot(request) as conn:
         return {
             "items": [
                 wire(row) for row in conn.execute("SELECT * FROM officials ORDER BY name, id")
@@ -90,7 +91,7 @@ def create_official(request: Request, payload: dict):
 
 @router.get("/officials/{identifier}")
 def get_official(request: Request, identifier: str):
-    with read_db(request) as conn:
+    with relation_snapshot(request) as conn:
         return detail(conn, identifier)
 
 
@@ -141,7 +142,7 @@ def remove_official(request: Request, identifier: str):
 
 @router.get("/officials/{identifier}/tenures")
 def list_tenures(request: Request, identifier: str):
-    with read_db(request) as conn:
+    with relation_snapshot(request) as conn:
         return {"items": detail(conn, identifier)["tenures"]}
 
 
@@ -157,7 +158,7 @@ def create_tenure(request: Request, identifier: str, payload: dict):
 
 @router.get("/officials/{identifier}/tenures/{tenure_id}")
 def get_tenure(request: Request, identifier: str, tenure_id: str):
-    with read_db(request) as conn:
+    with relation_snapshot(request) as conn:
         return tenure_row(conn, identifier, tenure_id)
 
 

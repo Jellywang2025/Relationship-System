@@ -126,6 +126,80 @@ def test_audit_preview_and_confirmed_tenures_use_the_same_derived_rank(instance,
         assert detail["tenure_groups"][0]["max_rank_level"] == 7
 
 
+def test_audit_rank_edit_updates_existing_tenure_and_checks_the_original_rank(instance, offline):
+    offline(lambda _: reply(fixture_draft()))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        first = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        committed = post(
+            client,
+            TASKS + "/" + first["id"] + "/commit",
+            {"revision": details(client, first)["revision"], "decision": "new"},
+        )
+        person = committed["official_id"]
+        second = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        row = {
+            "title": "联络科科长",
+            "raw_org_name": "兰岫市委办",
+            "start_ym": 2014,
+            "end_ym": 2016,
+            "rank_level": 4,
+            "source_quote": RAW.split("。")[0] + "。",
+            "expected_rank_level": 3,
+        }
+        body = {
+            "revision": details(client, second)["revision"],
+            "decision": "merge",
+            "official_id": person,
+            "tenures": [row],
+        }
+        endpoint = TASKS + "/" + second["id"] + "/commit"
+        assert client.post(endpoint, json=body).status_code == 409
+        row["expected_rank_level"] = 0
+        assert post(client, endpoint, body)["status"] == "committed"
+        profile = client.get("/api/officials/" + person).json()
+        assert profile["highest_rank_level"] == 4
+
+
+def test_audit_school_alias_refreshes_previous_alumni_relationship(instance, offline):
+    offline(lambda _: reply(fixture_draft()))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        school = post(client, "/api/orgs", {"name": "合成大学", "node_type": "school"})["id"]
+        left = post(
+            client, "/api/officials", {"name": "校友甲", "education": [{"school": "兰岫市委办"}]}
+        )["id"]
+        right = post(
+            client, "/api/officials", {"name": "校友乙", "education": [{"school": "合成大学"}]}
+        )["id"]
+        relations = f"/api/officials/{left}/relations"
+        assert client.get(relations).json() == {"items": []}
+        task = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        row = {
+            "title": "联络科科长",
+            "raw_org_name": "兰岫市委办",
+            "record_kind": "employment",
+            "start_ym": 2014,
+            "end_ym": 2016,
+            "org_node_id": school,
+            "remember_alias": True,
+            "source_quote": RAW.split("。")[0] + "。",
+        }
+        post(
+            client,
+            TASKS + "/" + task["id"] + "/commit",
+            {"revision": details(client, task)["revision"], "decision": "new", "tenures": [row]},
+        )
+        (edge,) = client.get(relations).json()["items"]
+        assert edge["matched_rules"] == ["BACKGROUND_LINK"]
+        assert {edge["official_a_id"], edge["official_b_id"]} == {left, right}
+
+
 @pytest.mark.parametrize("signal", [403, 412, 429, "redirect", "item-verification", "html"])
 def test_baike_risk_transitions_to_paste_without_retry(instance, offline, signal):
     def handler(request):

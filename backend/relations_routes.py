@@ -2,32 +2,17 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Iterator
-from contextlib import contextmanager
 from sqlite3 import Connection
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from backend.db import read_db, write_db
-from backend.records_models import current_month, month_index
-from backend.relations import clock_matches, recompute
+from backend.records_models import month_index
+from backend.relations import relation_snapshot
 from backend.relations_rules import TIERS, composite_score
 
 router = APIRouter(prefix="/api")
 MANUAL_TIERS = {"confirmed": 1, "high_suspect": 2, "to_verify": 3}
-
-
-@contextmanager
-def relation_snapshot(request: Request) -> Iterator[Connection]:
-    with read_db(request) as conn:
-        if clock_matches(conn, current_month()):
-            yield conn
-            return
-    with write_db(request) as conn:
-        recompute(conn, set())
-    with read_db(request) as conn:
-        yield conn
 
 
 def dates(start: int | None, end: int | None) -> tuple[int | None, int | None]:
@@ -111,6 +96,11 @@ class RelationReader:
                 for manual in overrides.get(key, ())
             ):
                 persisted[key] = dict(row)
+        self.merge(persisted, overrides)
+
+    def merge(
+        self, persisted: dict[tuple[str, str], dict], overrides: dict[tuple[str, str], list[dict]]
+    ):
         for pair in persisted.keys() | overrides.keys():
             manual = overrides.get(pair, [])
             if any(row["status"] == "excluded" for row in manual):
@@ -156,6 +146,26 @@ class RelationReader:
             }
             self.adjacent[a][b] = self.adjacent[b][a] = result
 
+    def read_pairs(self, pairs: set[tuple[str, str]]) -> None:
+        ids = json.dumps([sorted(pair) for pair in pairs])
+        persisted = {}
+        overrides = defaultdict(list)
+        for table in ("relation_edges", "manual_relations"):
+            for row in self.conn.execute(
+                f"""
+                SELECT e.* FROM json_each(?) AS requested
+                JOIN {table} e ON e.official_a_id=json_extract(requested.value,'$[0]')
+                    AND e.official_b_id=json_extract(requested.value,'$[1]')
+                """,
+                (ids,),
+            ):
+                pair = row["official_a_id"], row["official_b_id"]
+                if table == "relation_edges":
+                    persisted[pair] = dict(row)
+                else:
+                    overrides[pair].append(dict(row))
+        self.merge(persisted, overrides)
+
     def distances(self, start: str, depth: int, target: str | None = None) -> dict[str, int]:
         frontier = {start}
         distance = {start: 0}
@@ -169,23 +179,79 @@ class RelationReader:
                 break
         return distance
 
-    def shortest(self, start: str, end: str, limit: int) -> Iterator[tuple[list[str], list[dict]]]:
-        steps = self.distances(start, limit, end).get(end)
-        if steps is None:
-            return
-        remaining = self.distances(end, steps, start)
+    def eligible_pairs(self, a_ids: set[str], b_ids: set[str] | None = None):
+        """路径搜索只投影端点。完整证据只在已经选定的路径上读取。"""
+        if not a_ids or b_ids == set():
+            return []
+        other = "" if b_ids is None else "AND {other} IN (SELECT value FROM json_each(:neighbors))"
+        query = " UNION ".join(
+            f"""
+            SELECT {anchor} AS a, {peer} AS b FROM {table}
+            WHERE {anchor} IN (SELECT value FROM json_each(:anchors))
+            {other.format(other=peer)}
+            """
+            for table in ("relation_edges", "manual_relations")
+            for anchor, peer in (
+                ("official_a_id", "official_b_id"),
+                ("official_b_id", "official_a_id"),
+            )
+        )
+        time_filter = ""
+        if self.filtered:
+            time_filter = """
+                AND EXISTS (
+                    SELECT 1 FROM json_each(e.evidence_json) proof
+                    WHERE proof.value ->> '$.start_ym' <= coalesce(:latest, 999912)
+                      AND proof.value ->> '$.end_ym' >= coalesce(:earliest, 100001)
+                      AND (manual.confirmed OR proof.value ->> '$.rule'
+                           IN (SELECT value FROM json_each(:rules)))
+                )
+            """
+        limit = "" if b_ids is None else "LIMIT 5"
+        return self.conn.execute(
+            f"""
+            WITH pairs(a,b) AS ({query})
+            SELECT p.a,p.b FROM pairs p
+            LEFT JOIN relation_edges e ON e.official_a_id=min(p.a,p.b) AND e.official_b_id=max(p.a,p.b)
+            LEFT JOIN (
+                SELECT official_a_id,official_b_id,max(status IN (
+                    SELECT value FROM json_each(:states)
+                )) AS confirmed,max(status='excluded') AS excluded
+                FROM manual_relations GROUP BY official_a_id,official_b_id
+            ) manual ON manual.official_a_id=min(p.a,p.b) AND manual.official_b_id=max(p.a,p.b)
+            WHERE (e.tier<=:tier OR manual.confirmed) AND NOT coalesce(manual.excluded,0)
+            {time_filter}
+            ORDER BY p.a,p.b {limit}
+            """,
+            {
+                "anchors": json.dumps(sorted(a_ids)),
+                "neighbors": json.dumps(sorted(b_ids or ())),
+                "tier": self.max_tier,
+                "states": json.dumps(
+                    [status for status, tier in MANUAL_TIERS.items() if tier <= self.max_tier]
+                ),
+                "rules": json.dumps(
+                    [rule for rule, tier in TIERS.items() if tier <= self.max_tier]
+                ),
+                "earliest": self.start,
+                "latest": self.end,
+            },
+        ).fetchall()
 
-        def collect(nodes: list[str], edges: list[dict]):
-            current = nodes[-1]
-            if current == end:
-                yield nodes, edges
-                return
-            options = self.adjacent[current]
-            for peer in sorted(options, key=lambda identifier: rank_edge(options[identifier])):
-                if remaining.get(peer) == remaining[current] - 1:
-                    yield from collect([*nodes, peer], [*edges, options[peer]])
-
-        yield from collect([start], [])
+    def shortest(self, start: str, end: str, limit: int) -> list[list[str]]:
+        first = {row["b"] for row in self.eligible_pairs({start})}
+        if end in first:
+            return [[start, end]]
+        if not first or limit == 1:
+            return []
+        last = {row["b"] for row in self.eligible_pairs({end})}
+        if not last:
+            return []
+        if shared := first & last:
+            return [[start, middle, end] for middle in sorted(shared)[:5]]
+        if limit == 2:
+            return []
+        return [[start, row["a"], row["b"], end] for row in self.eligible_pairs(first, last)]
 
 
 Tier = Annotated[int, Query(ge=1, le=3)]
@@ -251,15 +317,15 @@ def paths(
         if len(profiles(conn, {from_id, to_id})) != 2:
             raise HTTPException(404, "人物档案不存在")
         reader = RelationReader(conn, max_tier, interval)
-        result = []
-        for nodes, edges in reader.shortest(from_id, to_id, max_hops):
-            result.append((nodes, edges))
-            if len(result) == 5:
-                break
-        people = profiles(conn, {identifier for nodes, _ in result for identifier in nodes})
+        result = reader.shortest(from_id, to_id, max_hops)
+        reader.read_pairs({(a, b) for nodes in result for a, b in zip(nodes, nodes[1:])})
+        people = profiles(conn, {identifier for nodes in result for identifier in nodes})
         return {
             "paths": [
-                {"nodes": [people[identifier] for identifier in nodes], "edges": edges}
-                for nodes, edges in result
+                {
+                    "nodes": [people[identifier] for identifier in nodes],
+                    "edges": [reader.adjacent[a][b] for a, b in zip(nodes, nodes[1:])],
+                }
+                for nodes in result
             ]
         }

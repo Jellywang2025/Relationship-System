@@ -13,12 +13,14 @@ type EditedRow = ReviewRow & {
   confirm_date_evidence?: boolean;
   confirm_role_change?: boolean;
   principalEdited?: boolean;
+  rankEdited?: boolean;
 };
 type Choice = "new" | string;
 const stages: Record<string, string> = {
   added: "新增", closed: "补全结束时间", same: "无变动",
   canonicalized: "补全标准机构",
   role_update: "角色待确认",
+  rank_update: "职级更新",
   unresolved_org: "需确认标准机构",
   ambiguous: "多条履历匹配", manual: "已有人工修订", conflict: "已有履历冲突",
 };
@@ -36,7 +38,10 @@ const roleEvidenceFields = ["role_type", "explicit_principal_name", "is_acting",
 function changeRow(row: EditedRow, change: Partial<EditedRow>): EditedRow {
   const updated = { ...row, ...change };
   const dateChanged = dateEvidenceFields.some((field) => row[field] !== updated[field]);
-  if (dateChanged) updated.confirm_date_evidence = false;
+  if (dateChanged) {
+    updated.confirm_date_evidence = false;
+    updated.rankEdited = false;
+  }
   if (dateChanged || roleEvidenceFields.some((field) => row[field] !== updated[field])) {
     updated.confirm_role_change = false;
   }
@@ -88,9 +93,9 @@ function OrganizationEdit({ row, organizations, edit }: {
   </>;
 }
 
-function EditRow({ row, organizations, edit, remove, canGroup, merging }: {
+function EditRow({ row, organizations, edit, remove, canGroup, merging, existingRank }: {
   row: EditedRow; organizations: Organization[]; edit: (change: Partial<EditedRow>) => void;
-  remove: () => void; canGroup: boolean; merging: boolean;
+  remove: () => void; canGroup: boolean; merging: boolean; existingRank?: number | null;
 }) {
   const [editOpen, setEditOpen] = useState(!row.title || !row.source_quote);
   return <details className="ingest-row-edit" open={editOpen}
@@ -129,8 +134,9 @@ function EditRow({ row, organizations, edit, remove, canGroup, merging }: {
         checked={row.confirm_role_change ?? false}
         onChange={(event) => edit({ confirm_role_change: event.target.checked })} />
         确认更新既有任职的角色</label>}
-      <label>人工级别<input type="number" min={0} max={11} value={row.rank_level}
-        onChange={(event) => edit({ rank_level: Number(event.target.value) })} /></label>
+      <label>人工级别<input type="number" min={0} max={11}
+        value={row.rankEdited ? row.rank_level : existingRank ?? row.rank_level}
+        onChange={(event) => edit({ rank_level: Number(event.target.value), rankEdited: true })} /></label>
       {canGroup && <label>手动任期组<select value={row.group ?? ""} onChange={(event) => edit({
         group: event.target.value || undefined,
       })}><option value="">自动处理</option>
@@ -224,6 +230,7 @@ export function IngestionReview({ task, busy, next, submit }: {
       source_quote: row.source_quote, org_node_id: row.org_node_id, remember_alias: row.remember_alias ?? false,
       confirm_date_evidence: row.confirm_date_evidence ?? false,
       confirm_role_change: row.confirm_role_change ?? false,
+      expected_rank_level: target && row.rankEdited ? diff[row.key]?.existing_rank_level ?? undefined : undefined,
       new_org: row.newOrg === undefined ? null : {
         name: row.newOrg, node_type: "org", parent_id: row.region, region_id: row.region,
       },
@@ -246,7 +253,9 @@ export function IngestionReview({ task, busy, next, submit }: {
             <input type="radio" name="person" required value={person.id} checked={choice === person.id}
               onChange={() => {
                 decide({ name: official.name, choice: person.id }); confirmProfile({});
-                setRows((previous) => previous.map((row) => ({ ...row, confirm_role_change: false })));
+                setRows((previous) => previous.map((row) => ({
+                  ...row, confirm_role_change: false, rankEdited: false,
+                })));
               }} />
             <span><strong>合并至 {person.name}</strong>
               <small>{dateLabel(person.birth_ym)} · {person.hometown ?? "籍贯未记录"}</small>
@@ -357,6 +366,7 @@ export function IngestionReview({ task, busy, next, submit }: {
         open={rows.some((row) => !row.title || !row.source_quote)}>
         <summary>逐条编辑履历</summary>
         {rows.map((row) => <EditRow key={row.key} row={row} organizations={organizations} merging={!!target}
+        existingRank={target ? diff[row.key]?.existing_rank_level : undefined}
         canGroup={!target || diff[row.key]?.change === "added"}
         edit={(change) => edit(row.key, change)} remove={() =>
           setRows((previous) => previous.filter((previousRow) => previousRow.key !== row.key))} />)}

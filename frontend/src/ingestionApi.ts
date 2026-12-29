@@ -50,6 +50,7 @@ export type ReviewRow = Row & {
   principal_candidate?: string | null;
   principal_supported?: boolean;
   group_preview?: { rows: number[]; max_rank_level: number };
+  existing_rank_level?: number | null;
 };
 export type Profile = { name: string; birth_ym: number | null; current_status: string | null };
 export type Source = {
