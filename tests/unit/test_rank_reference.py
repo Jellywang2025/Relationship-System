@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from backend.rank_reference import temporary_appointment
 from backend.relations_tenure import rank_suggestion
 from backend.settings import RuntimeSettings
 
@@ -178,6 +179,8 @@ def test_representative_office_title_is_not_an_acting_appointment():
     name = "晴峡产业联络中心"
     reference = json.dumps({name: {"代表处主任": 5}})
     assert rank_suggestion(employment(name, "代表处主任"), None, reference) == 5
+    assert not temporary_appointment(employment(name, "代表处主任"), "任")
+    assert temporary_appointment(employment(name, "代主任"), "任")
 
 
 def test_explicit_grade_after_the_appointment_formula():
@@ -200,11 +203,21 @@ def test_secondment_destination_establishes_institution_for_the_next_clause():
     assert rank_suggestion(permanent, None, RuntimeSettings().rank_reference) == 4
 
 
-def test_ended_secondment_does_not_block_the_following_regular_appointment():
-    name = "潋砚市财政局"
-    row = employment(name, "副局长", source_quote=f"借调期满后正式任{name}副局长。")
+@pytest.mark.parametrize(
+    ("quote", "rank"),
+    [
+        ("借调期满后正式任{org}副局长。", 4),
+        ("完成为期一年的借调，任{org}副局长。", 4),
+        ("尚未完成为期一年的借调，任{org}副局长。", 0),
+        ("为期一年的借调期间，任{org}副局长。", 0),
+        ("完成手头工作后继续借调，任{org}副局长。", 0),
+    ],
+)
+def test_ended_secondment_does_not_block_the_following_regular_appointment(quote, rank):
+    name = "雾杷市财政局"
+    row = employment(name, "副局长", source_quote=quote.format(org=name))
     confirmed = {"name": name, "admin_level": 5}
-    assert rank_suggestion(row, confirmed, RuntimeSettings().rank_reference, action="任") == 4
+    assert rank_suggestion(row, confirmed, RuntimeSettings().rank_reference, action="任") == rank
 
 
 def stage_review(client, draft):

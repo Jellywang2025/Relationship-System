@@ -120,6 +120,8 @@ def write_research(
         if key not in {"tags", "topics"} or baseline is not None
     ):
         raise HTTPException(409, "研判备注已被修改，请重新读取后保存")
+    if not changes:
+        return values
     data = parse(ResearchInput, {**values, **changes})
     research = data.model_dump()
     save(

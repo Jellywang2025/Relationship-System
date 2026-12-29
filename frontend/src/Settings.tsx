@@ -189,7 +189,7 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
                   onChange={(event) => update("extraction_prompt", event.target.value)} />
               </label>
               <label className="whole">行政级别参考
-                <textarea rows={3} maxLength={64000} value={value("rank_reference")}
+                <textarea className="rank-template" rows={5} maxLength={64000} value={value("rank_reference")}
                   onChange={(event) => update("rank_reference", event.target.value)} />
               </label>
             </div>

@@ -89,13 +89,20 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await expect.soft(phone.getByLabel("家族与亲属备注")).toHaveValue("  手机端新增独立备注  ");
     await phone.getByLabel("家族与亲属备注").fill("已撤销的暂存备注");
     await phone.getByLabel("家族与亲属备注").fill("  手机端新增独立备注  ");
-    const concurrent = await page.request.patch(`/api${profile}`, { data: { family_notes: "另一端新家族备注" } });
+    const topics: string[] = (await multilineResponse.json()).topics;
+    const multiline = phone.getByRole("textbox", { name: `专题 ${topics.indexOf(multilineTopic) + 1}`, exact: true });
+    await expect(multiline).toHaveValue(multilineTopic);
+    await multiline.fill("两行专题\n第二行");
+    const concurrent = await page.request.patch(`/api${profile}`, { data: {
+      family_notes: "另一端新家族备注", topics: [...topics, "另一端新增专题"],
+    } });
     expect(concurrent.ok()).toBeTruthy();
     await phone.getByLabel("关联企业与商界备注").fill("单独新增企业备注");
     await phone.getByRole("button", { name: "保存研判备注" }).click();
     await expect(phone.getByText("已保存", { exact: true })).toBeVisible();
     const after = await page.request.get(`/api${profile}`);
     const saved = await after.json();
+    expect(saved.topics).toContain("另一端新增专题");
     expect.soft(saved.topics).toContain(literalTopic);
     expect.soft(saved.family_notes).toBe("另一端新家族备注");
     if (process.env.APP_E2E_SCREENSHOTS)
@@ -123,46 +130,50 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   }
 });
 
-test("人物和机构仅保存更改字段并拒绝并发改名", async ({ page, request }) => {
-  test.setTimeout(45000);
-  await page.goto("/orgs");
-  await signIn(page);
-  await expect(page.getByRole("heading", { name: "机构树" })).toBeVisible();
-  const secondLogin = await request.post("/api/auth/login", { data: {
-    username: process.env.APP_E2E_USERNAME ?? "", password: process.env.APP_E2E_PASSWORD ?? "",
-  } });
-  expect(secondLogin.ok()).toBeTruthy();
-  const create = async (path: string, body: object) => {
-    const response = await page.request.post(path, { data: body });
-    expect(response.ok()).toBeTruthy();
-    return (await response.json()).id as string;
-  };
-  const org = await create("/api/orgs", { name: "跨端测试机构", node_type: "org", aliases: ["原机构别名"] });
-  const person = await create("/api/officials", { name: "跨端测试人物", aliases: ["原曾用名"] });
-  for (const mode of ["org", "profile"] as const) {
-    const path = mode === "org" ? `/api/orgs/${org}` : `/api/officials/${person}`;
-    await page.goto(mode === "org" ? "/orgs" : `/officials/${person}`);
+for (const mode of ["org", "profile"] as const) {
+  test(`${mode === "org" ? "机构" : "人物"}仅保存更改字段并拒绝并发改名`, async ({ page, request }) => {
+    test.setTimeout(45000);
+    await page.goto("/orgs");
+    await signIn(page);
+    await expect(page.getByRole("heading", { name: "机构树" })).toBeVisible();
+    const secondLogin = await request.post("/api/auth/login", { data: {
+      username: process.env.APP_E2E_USERNAME ?? "", password: process.env.APP_E2E_PASSWORD ?? "",
+    } });
+    expect(secondLogin.ok()).toBeTruthy();
+    const create = async (path: string, body: object) => {
+      const response = await page.request.post(path, { data: body });
+      expect(response.ok()).toBeTruthy();
+      return (await response.json()).id as string;
+    };
+    const org = mode === "org";
+    const id = org
+      ? await create("/api/orgs", { name: "跨端测试机构\r\n旧称", node_type: "org", aliases: ["原机构 别名"] })
+      : await create("/api/officials", { name: "跨端测试人物", current_title: "换行\r\n旧职", aliases: ["原曾用 名"] });
+    const path = org ? `/api/orgs/${id}` : `/api/officials/${id}`;
+    await page.goto(org ? "/orgs" : `/officials/${id}`);
     if (mode === "org") {
       await page.getByRole("button", { name: /跨端测试机构/ }).click();
       await page.getByRole("button", { name: "编辑属性" }).click();
     }
     else await page.getByRole("button", { name: "编辑档案" }).click();
     const alias = page.getByRole("textbox", { name: mode === "org" ? "别名 1" : "曾用名 1", exact: true });
-    await expect(alias).toHaveValue(mode === "org" ? "原机构别名" : "原曾用名");
+    await expect(alias).toHaveValue(mode === "org" ? "原机构 别名" : "原曾用 名");
     const other = page.getByLabel(mode === "org" ? "行政层级" : "现任或最后职务", { exact: true });
     const save = page.getByRole("button", { name: mode === "org" ? "保存机构" : "保存画像" });
     const apply = async (data: object) => expect((await request.patch(path, { data })).ok()).toBeTruthy();
-    await apply({ aliases: ["新端编辑"], ...(mode === "org" ? { name: "另一端机构名" } : { name: "另一端人物名" }) });
+    await apply({ aliases: ["新端编辑"], ...(mode === "org" ? { name: "另一端机构名" } : {
+      name: "另一端人物名", current_title: "另一端新职务",
+    }) });
+    await alias.fill(mode === "org" ? "原机构\n别名" : "原曾用\n名");
     await page.getByRole("button", { name: mode === "org" ? "添加别名" : "添加曾用名", exact: true }).click();
     await page.getByRole("textbox", { name: mode === "org" ? "别名 2" : "曾用名 2", exact: true }).fill("   ");
-    await other.fill(mode === "org" ? "3" : "本端新职务");
+    if (mode === "org") await other.fill("3");
+    else await page.getByLabel("性别", { exact: true }).fill("女");
     const [updated] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
-    expect(updated.ok()).toBeTruthy();
-    const changed = mode === "org" ? "admin_level" : "current_title";
     expect(updated.request().postDataJSON()).toEqual({
-      [changed]: mode === "org" ? 3 : "本端新职务",
-      expected: { [changed]: mode === "org" ? 0 : null },
+      ...(mode === "org" ? { admin_level: 3, expected: { admin_level: 0 } } : { gender: "女", expected: { gender: null } }),
     });
+    expect(updated.ok()).toBeTruthy();
     await expect(alias).toHaveValue("新端编辑");
     expect((await updated.json()).name).toBe(mode === "org" ? "另一端机构名" : "另一端人物名");
     await apply({ aliases: ["再次由另一端编辑"] });
@@ -171,10 +182,36 @@ test("人物和机构仅保存更改字段并拒绝并发改名", async ({ page,
     const [conflict] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
     expect(conflict.status()).toBe(409);
     const persisted = await (await page.request.get(path)).json();
-    expect(mode === "org" ? persisted.admin_level : persisted.current_title).toBe(mode === "org" ? 3 : "本端新职务");
+    expect(mode === "org" ? persisted.admin_level : persisted.current_title).toBe(mode === "org" ? 3 : "另一端新职务");
     await alias.fill("新端编辑");
     const [reverted] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
     expect(reverted.ok()).toBeTruthy();
     expect((await reverted.json()).aliases).toEqual(["再次由另一端编辑"]);
+  });
+}
+
+test("合并冲突的提示留在合并操作，编辑草稿仍可继续", async ({ page }) => {
+  await page.goto("/orgs");
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "机构树" })).toBeVisible();
+  for (const suffix of ["甲", "乙"]) {
+    const created = await page.request.post("/api/orgs", { data: {
+      name: "沿革核验" + suffix, node_type: "org", lineage_group_id: "历史分组" + suffix,
+    } });
+    expect(created.status()).toBe(201);
   }
+  await page.reload();
+  await page.getByRole("button", { name: /沿革核验甲/ }).click();
+  await page.getByRole("button", { name: "编辑属性" }).click();
+  const draft = page.getByLabel("标准名称");
+  await draft.fill("待保存的机构草稿");
+  await page.getByRole("button", { name: "合并或删除" }).click();
+  await page.getByLabel("保留的目标机构").selectOption({ label: "沿革核验乙" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "合并到目标" }).click();
+  const message = page.getByRole("alert").filter({ hasText: "请先核对两个节点的历史沿革组" });
+  await expect(message).toBeVisible();
+  await page.getByRole("button", { name: "编辑属性" }).click();
+  await expect(draft).toHaveValue("待保存的机构草稿");
+  await expect(message).toBeHidden();
 });

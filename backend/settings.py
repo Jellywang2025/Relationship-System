@@ -56,23 +56,26 @@ SETTING_FIELDS = tuple(
     item.name for item in fields(RuntimeSettings) if item.name not in REBIND_FLAGS
 )
 ShortText = Annotated[str, Field(max_length=1024)]
+ADDRESS_LIMIT = 1024
+# 旧版本可保存经 IDNA 和 UTF-8 百分号编码扩长的地址。
+AddressText = Annotated[str, Field(max_length=ADDRESS_LIMIT * 12)]
 AddressField = Literal["llm_base_url", "proxy_url"]
 
 
 class SettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    llm_base_url: ShortText = ""
+    llm_base_url: AddressText = ""
     llm_model: ShortText = ""
     llm_timeout_seconds: int = Field(default=30, ge=1, le=120)
     llm_api_key: ShortText | None = Field(default=None, repr=False)
     proxy_enabled: bool = False
-    proxy_url: ShortText = ""
+    proxy_url: AddressText = ""
     proxy_username: ShortText | None = Field(default=None, repr=False)
     proxy_password: ShortText | None = Field(default=None, repr=False)
     extraction_prompt: str = Field(default=DEFAULT_PROMPT, min_length=1, max_length=64_000)
     rank_reference: str = Field(default=DEFAULT_RANK_REFERENCE, max_length=64_000)
-    expected_addresses: dict[AddressField, ShortText] = Field(default_factory=dict)
+    expected_addresses: dict[AddressField, AddressText] = Field(default_factory=dict)
 
     @field_validator("llm_api_key")
     @classmethod
@@ -212,7 +215,11 @@ def update_settings(patch: SettingsPatch, request: Request):
                 raise HTTPException(409, "服务地址已被修改，请刷新设置后重填凭据")
         for name in ("llm_base_url", "proxy_url"):
             if name in data:
-                data[name] = _checked_address(name, data[name])
+                raw = data[name]
+                address = _checked_address(name, raw)
+                if address != row[name] and max(len(raw), len(address)) > ADDRESS_LIMIT:
+                    raise HTTPException(422, "服务地址在规范化前后均不得超过 1024 个字符")
+                data[name] = address
 
         for name, address_field in SECRET_ADDRESSES.items():
             if data.get(name) == MASK:

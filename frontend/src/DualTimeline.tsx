@@ -7,18 +7,22 @@ function institutionPath(term: Tenure | undefined, orgs: Map<string, Org>) {
   if (!term) return null;
   const org = term.org_node_id ? orgs.get(term.org_node_id) : undefined;
   if (!org) return term.raw_org_name;
-  const path = new Map<string, string>();
-  function includeAncestors(id: string | null) {
+  function ancestors(id: string | null) {
+    const path = new Map<string, Org>();
     while (id && !path.has(id)) {
       const node = orgs.get(id);
       if (!node) break;
-      path.set(id, node.name);
+      path.set(id, node);
       id = node.parent_id ?? node.region_id;
     }
+    return [...path.values()];
   }
-  includeAncestors(org.id);
-  includeAncestors(org.region_id);
-  return [...path.values()].reverse().join(" / ");
+  const organization = ancestors(org.id);
+  const region = org.node_type === "region" ? org.id :
+    org.region_id ?? organization.find((node) => node.node_type === "region")?.id ?? null;
+  const regionPath = ancestors(region).reverse().filter((node) => node.node_type === "region");
+  const organizationPath = organization.reverse().filter((node) => node.node_type !== "region");
+  return [...regionPath, ...organizationPath].map((node) => node.name).join(" / ");
 }
 
 function transferPosts(profiles: Profile[], row: Evidence, orgs: Map<string, Org>) {

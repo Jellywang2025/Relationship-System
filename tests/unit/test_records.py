@@ -243,6 +243,23 @@ def test_archive_and_private_data_restore_and_previous_schema_migrates(instance,
         post(client, "/officials", name="迁移后档案")
 
 
+def test_public_patch_checks_explicit_research_precondition(instance):
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        person = client.post(
+            "/api/officials",
+            json={"name": "合成人物", "current_title": "旧职务", "tags": ["当前标签"]},
+        ).json()
+        path = "/api/officials/" + person["id"]
+        data = {"current_title": "新职务", "expected_research": {"tags": ["旧标签"]}}
+        response = client.patch(path, json=data)
+        assert (response.status_code, client.get(path).json()["current_title"]) == (409, "旧职务")
+        data["expected_research"] = {"tags": ["当前标签"], "topics": None}
+        accepted = client.patch(path, json=data)
+        assert accepted.is_success
+        assert accepted.json()["current_title"] == "新职务"
+
+
 def test_research_rejects_stale_topic_replacement_without_touching_other_fields(instance):
     with instance.client() as client:
         assert instance.login(client).is_success

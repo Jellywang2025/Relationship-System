@@ -35,9 +35,13 @@ export function RelationEvidence({ edge, people, compact = false }: { edge: Edge
     return 3;
   }
   const rows = [...edge.evidence].sort((a, b) => priority(a) - priority(b));
-  const show = compact ? 3 : rows.length;
+  const show = compact ? 2 : rows.length;
   function card(row: Evidence, index: number) {
     const sameMonth = row.follow_lag_months === 0;
+    function party(id: string) {
+      const role = id === edge.official_a_id ? row.official_a_title : row.official_b_title;
+      return compact && role ? `${name(id)} · ${role}` : name(id);
+    }
     let title = rules[row.rule];
     if (row.mode === "transfer") title = "异地跟随调动";
     if (row.mode === "promotion") title = sameMonth ? "同月共事与升迁" : "共事后升迁";
@@ -47,9 +51,9 @@ export function RelationEvidence({ edge, people, compact = false }: { edge: Edge
       </div>
       <EvidenceSummary row={row} />
       {row.leader_id && row.follower_id && <p>{sameMonth
-        ? `${name(row.leader_id)}（参照任职） · ${name(row.follower_id)}（关联任职）`
-        : `${name(row.leader_id)} → ${name(row.follower_id)}`}</p>}
-      {compact ? row.official_a_title && row.official_b_title &&
+        ? `${party(row.leader_id)}（参照任职） · ${party(row.follower_id)}（关联任职）`
+        : `${party(row.leader_id)} → ${party(row.follower_id)}`}</p>}
+      {compact ? row.official_a_title && row.official_b_title && row.mode !== "transfer" &&
         <p>{name(edge.official_a_id)} · {row.official_a_title} ↔ {name(edge.official_b_id)} · {row.official_b_title}</p> :
         (["a", "b"] as const).map((side) => {
         const id = edge[`official_${side}_id`];

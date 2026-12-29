@@ -202,12 +202,13 @@
   .peer-card, .peer-card.active { background: var(--paper); border: 1px solid var(--border); border-radius: 9px; }
   .peer-card .peer-select { margin-bottom: 5px; }
   .peer-card .records-controls { margin-bottom: 5px; }
-  .mobile-evidence { display: grid; gap: 7px; margin-top: 9px; }
+  .mobile-evidence { display: grid; gap: 4px; margin-top: 5px; }
   .mobile-evidence .evidence-items {
     padding: 7px; gap: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--low);
   }
   .mobile-evidence .evidence-card { padding: 5px 6px; gap: 1px; font-size: .86rem; border: 0; background: transparent; }
   .mobile-evidence .text-action { min-height: 44px; }
+  .mobile-evidence .relation-actions .records-controls { margin-bottom: 0; }
   .comparison-main { padding: 12px; }
   .comparison-evidence { display: none; }
   .comparison-main .comparison-brief { display: none; }

@@ -103,6 +103,8 @@ def change_official(request: Request, identifier: str, payload: dict):
         expected = parse(ResearchPreconditions, payload.pop("expected_research", {}))
         public, private = split_profile(payload)
         check_edit(previous, public, expected_profile, set(OfficialInput.model_fields))
+        if private or expected.model_fields_set:
+            write_research(conn, identifier, private, expected=expected)
         if public:
             write_profile(conn, identifier, public, existing=previous)
             if public.keys() & {"name", "aliases"}:
@@ -111,8 +113,6 @@ def change_official(request: Request, identifier: str, payload: dict):
                 )
             else:
                 facts_changed(conn, {identifier})
-        if private:
-            write_research(conn, identifier, private, expected=expected)
         return detail(conn, identifier)
 
 

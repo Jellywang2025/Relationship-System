@@ -2,7 +2,7 @@ import { Building2, ChevronDown, ChevronRight, Folder, GitMerge, Plus, Search } 
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, editPatch, field,
-  nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label, ranks } from "./recordUi";
+  nullable, numeric, listField, normalizeNames, removeRecord, saveRecord, singleLineValue, useAction, useLoad, label, ranks } from "./recordUi";
 import { monthLabel } from "./relationship";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
@@ -44,13 +44,15 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
   const [baseline, setBaseline] = useState(org);
   const [kind, setKind] = useState(org?.node_type ?? "org");
   const [formRevision, setFormRevision] = useState(0);
-  const action = useAction();
+  const edit = useAction();
+  const merge = useAction();
+  const busy = edit.busy || merge.busy;
   const others = orgs.filter((node) => node.id !== org?.id);
   const path = org ? `/api/orgs/${org.id}` : "/api/orgs";
   return <div hidden={mode === null}><section className="panel stack records-panel">
     <h2>{org ? mode === "merge" ? "合并或删除机构" : "编辑机构属性" : "新建机构或区划"}</h2>
-    {action.message}
-    <div hidden={mode !== "edit"}><RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
+    {mode === "merge" ? merge.message : edit.message}
+    <div hidden={mode !== "edit"}><RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={busy} submit={(data) => void edit.run(async () => {
       const values = {
         name: field(data, "name"), node_type: kind, parent_id: nullable(data, "parent"),
         region_id: nullable(data, "region"), region_level: nullable(data, "level"),
@@ -59,7 +61,8 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
       };
       const payload = baseline
         ? editPatch({
-          ...baseline, name: baseline.name.trim(), lineage_group_id: baseline.lineage_group_id?.trim() || null,
+          ...baseline, name: singleLineValue(baseline.name), aliases: normalizeNames(baseline.aliases),
+          lineage_group_id: singleLineValue(baseline.lineage_group_id ?? "") || null,
         }, values, baseline)
         : values;
       const row = await saveRecord<Org>(path, payload, org ? "PATCH" : "POST");
@@ -91,10 +94,10 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
         .map((value) => <option key={value} value={value} />)}</datalist>
     </RecordForm></div>
     {org && mode === "merge" && <div className="stack">
-      <RecordForm className="stack" button="合并到目标" busy={action.busy} submit={(data) => {
+      <RecordForm className="stack" button="合并到目标" busy={busy} submit={(data) => {
         const target = others.find((node) => node.id === field(data, "target"));
         if (target && window.confirm(`将「${org.name}」合并至「${target.name}」并迁移关联履历？`)) {
-          void action.run(async () => {
+          void merge.run(async () => {
             await saveRecord(path + "/merge", { target_id: target.id });
             onSaved(target.id);
           });
@@ -104,9 +107,9 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
           <OrgOptions orgs={others.filter((node) => node.region_level === org.region_level)} empty="请选择" />
         </select></label>
       </RecordForm>
-      <button className="button danger" type="button" disabled={action.busy} onClick={() => {
+      <button className="button danger" type="button" disabled={busy} onClick={() => {
         if (window.confirm(`删除「${org.name}」？`))
-          void action.run(async () => { await removeRecord(path); onSaved(""); }, "机构已删除");
+          void merge.run(async () => { await removeRecord(path); onSaved(""); }, "机构已删除");
       }}>删除机构</button>
     </div>}
   </section></div>;

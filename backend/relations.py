@@ -15,7 +15,9 @@ from backend.records_models import current_month, month_index
 from backend.relations_rules import POLICY, Job, Org, Person, evaluate, explicit
 from backend.relations_tenure import Period, refresh_groups, window
 
-POLICY_DIGEST = sha256(POLICY.encode("utf-8")).hexdigest()
+# 推演算法行为变更时递增，避免同月升级继续使用旧边。
+RULES_VERSION = 1
+POLICY_DIGEST = sha256(f"{RULES_VERSION}\n{POLICY}".encode("utf-8")).hexdigest()
 
 
 class Organizations:

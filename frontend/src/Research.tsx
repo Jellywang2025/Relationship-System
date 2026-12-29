@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { requestJson } from "./api";
 import {
   type Archive, type Items, type Person, type Profile, type Relation, directions, field, label,
-  listField, Loading, NameList, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
+  listField, Loading, NameList, normalizeNames, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
   saveRecord, sourceTypes, timestamp, useAction, useLoad,
 } from "./recordUi";
 
@@ -114,7 +114,7 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
       }
       for (const key of ["tags", "topics"] as const) {
         const value = listField(data, key);
-        if (JSON.stringify(value) !== JSON.stringify(baseline[key])) {
+          if (JSON.stringify(value) !== JSON.stringify(normalizeNames(baseline[key]))) {
           values[key] = value;
           expected[key] = baseline[key];
         }

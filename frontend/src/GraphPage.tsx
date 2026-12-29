@@ -15,12 +15,18 @@ export function PeopleOptions({ people, empty = "请选择" }: { people: GraphPe
     <option key={person.id} value={person.id}>{person.name}{person.current_title && " · " + person.current_title}</option>)}</>;
 }
 
-function visibleGraph(network: Network): Network {
-  const nodes = network.nodes.slice(0, 64);
-  const ids = new Set(nodes.map((node) => node.id));
-  const edges = network.edges.filter((edge) => ids.has(edge.official_a_id) && ids.has(edge.official_b_id)).slice(0, 160);
+export function visibleGraph(network: Network, focus: string): Network {
+  const byId = new Map(network.nodes.map((node) => [node.id, node]));
+  const direct = network.edges.filter((edge) => edge.official_a_id === focus || edge.official_b_id === focus);
+  const indirect = network.edges.filter((edge) => edge.official_a_id !== focus && edge.official_b_id !== focus);
+  const ordered = [...direct, ...indirect];
+  // 服务端已按确认状态、层级和得分排列证据。直连优先占用画布名额。
+  const candidates = new Set([focus, ...ordered.flatMap((edge) => [edge.official_a_id, edge.official_b_id])]);
+  const ids = new Set([...candidates].filter((id) => byId.has(id)).slice(0, 64));
+  const edges = ordered.filter((edge) => ids.has(edge.official_a_id) && ids.has(edge.official_b_id)).slice(0, 160);
   const endpoints = new Set(edges.flatMap((edge) => [edge.official_a_id, edge.official_b_id]));
-  return { nodes: nodes.filter((node, index) => index === 0 || endpoints.has(node.id)), edges };
+  const nodes = [...ids].filter((id) => id === focus || endpoints.has(id)).map((id) => byId.get(id)!);
+  return { nodes, edges };
 }
 
 function EvidencePanel({ edge, people, focus, refresh }: {
@@ -83,7 +89,7 @@ function GraphExplorer({ focus, people, compare, refocus }: {
   }) : null, 120);
   const result = range ? filtered : unfiltered;
   const data = result.data;
-  const graph = useMemo(() => data && visibleGraph(data), [data]);
+  const graph = useMemo(() => data && visibleGraph(data, focus), [data, focus]);
   const edges = data?.edges ?? [];
   const selected = edges.find((edge) => edgeKey(edge) === picked)
     ?? edges.find((edge) => compare && (edge.official_a_id === focus || edge.official_b_id === focus) && otherId(edge, focus) === compare)
@@ -132,7 +138,7 @@ function GraphExplorer({ focus, people, compare, refocus }: {
             </label>
           </div>
           {data && <p role="status">有效连线 <strong className="numeric">{edges.length}</strong> 条 · 人物 <strong className="numeric">{data.nodes.length}</strong> 人</p>}
-          {graph && graph.edges.length < edges.length && <p>画布显示 {graph.edges.length} 条连线，其余可在下方查看。</p>}
+          {graph && graph.edges.length < edges.length && <p>画布优先显示与中心人物直连的线索，共 {graph.edges.length} 条连线。全部证据可在下方逐对查看。</p>}
         </section>
         {edges.length > 0 && <details className="graph-edge-picker">
           <summary>按人物对查看证据</summary>

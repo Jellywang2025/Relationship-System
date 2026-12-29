@@ -123,8 +123,17 @@ export function numeric(data: FormData, name: string) {
   const value = nullable(data, name);
   return value === null ? null : Number(value.replace("-", ""));
 }
+export function singleLineValue(value: string) {
+  return value.replace(/[\r\n]/gu, "").trim();
+}
+export function normalizeNames(values: string[]) {
+  return [...new Set(values.map((value) => value
+    // 与服务端短名称规则一致，保留作为空白处理的控制字符。
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufeff]/gu, "")
+    .replace(/\p{White_Space}+/gu, " ").trim()).filter(Boolean))];
+}
 export function listField(data: FormData, name: string) {
-  return JSON.parse(String(data.get(name) ?? "[]")) as string[];
+  return normalizeNames(JSON.parse(String(data.get(name) ?? "[]")) as string[]);
 }
 
 export function editPatch(before: object, after: object, original = before) {
@@ -146,8 +155,7 @@ export function NameList({ name, title, initial }: { name: string; title: string
   const [entries, setEntries] = useState(() => initial.map((value, key) => ({ key, value })));
   return <fieldset className="name-list">
     <legend>{title}</legend>
-    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value)
-      .filter((value) => /[^\s\u0000-\u001f\u007f-\u009f]/u.test(value)))} />
+    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value))} />
     {entries.map(({ key, value }, index) => <div className="name-entry" key={key}>
       <textarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
         onChange={(event) => {

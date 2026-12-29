@@ -864,6 +864,24 @@ def test_explicit_departure_date_survives_extraction_and_review(
         task = post(client, TASKS, {"input_raw_text": raw})
         assert process_next(client.app)
         ready = details(client, task)
+        if departure == "，并于2015年3月卸任" and appointment == "2012年5月":
+            invalid = client.post(
+                TASKS + "/" + task["id"] + "/commit",
+                json={
+                    "revision": ready["revision"],
+                    "decision": "new",
+                    "official": {"name": "沈汐如"},
+                    "tenures": [
+                        {
+                            "raw_org_name": "云笙市财政局",
+                            "title": "局长",
+                            "source_quote": raw,
+                            "start_ym": 201503,
+                        }
+                    ],
+                },
+            )
+            assert invalid.status_code == 422
         response = client.post(
             TASKS + "/" + task["id"] + "/commit",
             json={
@@ -887,6 +905,32 @@ def test_explicit_departure_date_survives_extraction_and_review(
         profile = client.get("/api/officials/" + response.json()["official_id"]).json()
         (saved,) = profile["tenures"]
         assert (saved["start_ym"], saved["end_ym"], saved["source_quote"]) == (201205, 201503, raw)
+
+
+def test_extraction_rejects_start_supported_only_by_departure(instance, offline):
+    raw = "沈汐如。2012年5月任云笙市财政局局长，并于2015年3月卸任。"
+    seen = offline(
+        lambda _: reply(
+            {
+                "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_text": "2015年3月",
+                    }
+                ],
+            }
+        )
+    )
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        assert details(client, task)["status"] == "failed"
+        assert len(seen) == 2
 
 
 def test_existing_principal_changes_only_when_explicitly_confirmed_and_present(instance, offline):

@@ -20,6 +20,7 @@ LATER = r"(?:其后|后来|随后|此后|之后|以后|继而|接着|然后|后|
 # 带卸任动作的日期结束当前任职，不能当作下一职的起始日期切开。
 END_ACTION = r"(?:卸任|离任|离职|免去|免职|辞任|辞去|不再担任|结束任职|退休)"
 END_DATE = rf"{YEAR_MARK}(?:\s*\d{{1,2}}\s*月?)?\s*(?:起\s*)?(?:被\s*)?{END_ACTION}"
+DEPARTURE_DATE = re.compile(END_DATE)
 NEXT_ROLE_DATE = rf"(?!{END_DATE}){YEAR_MARK}"
 ACTIVITY_BREAK = re.compile(
     rf"[。；;\n]|[,，](?=\s*(?:{LATER}|于|自|从|在|至|到)*\s*{NEXT_ROLE_DATE})"
@@ -139,22 +140,24 @@ def covers_dates(
     current: bool,
 ) -> bool:
     for fragment in activity_fragments(quote, org, title):
-        known = {
-            value
+        dates = [
+            (value, DEPARTURE_DATE.match(fragment, match.start()) is not None)
             for match in DATE.finditer(fragment)
             if (value := date_value(match.group(0))) is not None
-        }
+        ]
+        known = {value for value, _ in dates}
+        starts = {value for value, departure in dates if not departure}
 
-        def mentions(value: int | None) -> bool:
+        def mentions(value: int | None, candidates: set[int]) -> bool:
             return (
                 value is None
-                or value in known
-                or (value <= 9999 and any(item // 100 == value for item in known))
+                or value in candidates
+                or (value <= 9999 and any(item // 100 == value for item in candidates))
             )
 
         if (
-            mentions(start)
-            and mentions(end)
+            mentions(start, starts)
+            and mentions(end, known)
             and (not current or any(word in fragment for word in OPEN_END))
         ):
             if start is None or end is None or len(known) <= 2:
@@ -174,7 +177,7 @@ def ungrounded(tenure: ExtractedTenure, raw_text: str) -> bool:
             )
         )
         and covers_dates(
-            quote,
+            fragment,
             tenure.raw_org_name,
             tenure.title,
             date_value(tenure.start_text),

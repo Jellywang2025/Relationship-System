@@ -66,8 +66,13 @@ def exploration_variant(text: str) -> str:
     return text
 
 
-EXPLORATION_TEXT = exploration_variant(TEXT)
+OLD_RANGE = "2013年5月至2016年9月任洛汀市委办副主任"
+EXPLORATION_RANGE = "2014年1月至2016年8月任洛汀市委办副主任"
+EXPLORATION_TEXT = exploration_variant(TEXT).replace(OLD_RANGE, EXPLORATION_RANGE)
 EXPLORATION_RESPONSE = json.loads(exploration_variant(json.dumps(RESPONSE, ensure_ascii=False)))
+EXPLORATION_RESPONSE["tenures"][1].update(
+    start_text="2014年1月", end_text="2016年8月", source_quote=EXPLORATION_RANGE
+)
 SECOND_TEXT = "周谨宁，1998年1月至1999年12月任栖云省地方志馆档案员。"
 SECOND_RESPONSE = {
     "official": {"name": "周谨宁", "name_quote": "周谨宁"},

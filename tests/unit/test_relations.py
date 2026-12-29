@@ -1,4 +1,8 @@
+from hashlib import sha256
+
 import pytest
+
+from backend.relations_rules import POLICY
 
 
 def post(client, path, **payload):
@@ -192,6 +196,32 @@ def test_archive_refreshes_active_groups_across_the_month_boundary(instance, mon
         monkeypatch.setattr("backend.relations.current_month", lambda: 201802)
         (group,) = read(client, f"/officials/{a}")["tenure_groups"]
         assert group["max_rank_level"] == 5
+
+
+def test_same_month_upgrade_rebuilds_previous_relation_cache_once(instance, monkeypatch):
+    monkeypatch.setattr("backend.relations.current_month", lambda: 202001)
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        org = post(client, "/orgs", name="合成档案室", node_type="org")["id"]
+        first = post(client, "/officials", name="核验人员甲")["id"]
+        second = post(client, "/officials", name="核验人员乙")["id"]
+        for person in (first, second):
+            add_tenure(client, person, "馆员", 201701, 201901, org_node_id=org)
+        args = {"focus_id": first, "max_tier": 3}
+        initial = read(client, "/graph", **args)
+        assert len(initial["edges"]) == 1
+        with client.app.state.database.write() as conn:
+            conn.execute("DELETE FROM relation_edges")
+            conn.execute(
+                "UPDATE relation_clock SET policy_digest=?", (sha256(POLICY.encode()).hexdigest(),)
+            )
+        assert read(client, "/graph", **args) == initial
+        with client.app.state.database.write() as conn:
+            conn.execute(
+                "CREATE TRIGGER prevent_rebuild BEFORE DELETE ON relation_edges "
+                "BEGIN SELECT RAISE(ABORT, 'unexpected cache rebuild'); END"
+            )
+        assert read(client, "/graph", **args) == initial
 
 
 def test_certain_parallel_periods_group_and_same_month_without_evidence_stays_separate(instance):

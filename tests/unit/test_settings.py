@@ -8,6 +8,36 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
+def test_settings_address_limit_and_legacy_roundtrip(instance):
+    suffix = "a" * 1002
+    raw = "https://例子.example/" + suffix
+    legacy = "https://xn--fsqu00a.example/" + suffix
+    path = "/api/settings"
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        assert client.patch(path, json={"llm_model": "original"}).is_success
+        rejected = client.patch(path, json={"llm_base_url": raw, "llm_model": "changed"})
+        assert (rejected.status_code, client.get(path).json()["llm_model"]) == (422, "original")
+        limit = "https://xn--fsqu00a.example/" + "a" * 996
+        assert len(limit) == 1024
+        assert client.patch(path, json={"llm_base_url": limit}).is_success
+        with client.app.state.database.write() as conn:
+            conn.execute("UPDATE settings SET llm_base_url=?", (legacy,))
+        assert client.get(path).json()["llm_base_url"] == legacy
+        assert client.patch(
+            path, json={"llm_base_url": legacy, "expected_addresses": {"llm_base_url": legacy}}
+        ).is_success
+        updated = client.patch(
+            path,
+            json={
+                "llm_base_url": "https://model.example.test/v1",
+                "expected_addresses": {"llm_base_url": legacy},
+            },
+        )
+        assert updated.is_success
+        assert updated.json()["llm_base_url"] == "https://model.example.test/v1"
+
+
 def test_credentials_interoperate_and_use_independent_nonces(instance, monkeypatch):
     secret = secrets.token_urlsafe(32)
     with instance.client() as client:

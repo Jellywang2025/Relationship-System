@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   type Archive, type Education, type Items, type Org, type Person, type Profile, dateLabel,
   editPatch, field, label, listField, Loading, NameList, nullable, numeric, Options, OrgOptions, ranks, RecordForm,
-  removeRecord, saveRecord, statuses, useAction, useLoad,
+  normalizeNames, removeRecord, saveRecord, singleLineValue, statuses, useAction, useLoad,
 } from "./recordUi";
 import { Career } from "./Career";
 import { HighScoreActivity, OverviewStats, useHomeOverview } from "./HomeOverview";
@@ -174,14 +174,15 @@ function ProfileEditor({ profile, orgs, onSaved }: { profile: Profile; orgs: Org
     <RecordForm key={revision} button="保存画像" busy={action.busy} submit={(data) => void action.run(async () => {
       const initial = {
         ...baseline,
-        name: baseline.name.trim(),
-        gender: baseline.gender?.trim() || null,
-        ethnicity: baseline.ethnicity?.trim() || null,
-        current_title: baseline.current_title?.trim() || null,
+        name: singleLineValue(baseline.name),
+        aliases: normalizeNames(baseline.aliases),
+        gender: singleLineValue(baseline.gender ?? "") || null,
+        ethnicity: singleLineValue(baseline.ethnicity ?? "") || null,
+        current_title: singleLineValue(baseline.current_title ?? "") || null,
         birth_ym: baseline.birth_ym ? Number(dateLabel(baseline.birth_ym).replace("-", "")) : null,
         education: baseline.education.map((row) => ({
-          school: row.school.trim(), major: row.major?.trim() || null,
-          start_year: row.start_year, end_year: row.end_year, degree: row.degree?.trim() || null,
+          school: singleLineValue(row.school), major: singleLineValue(row.major ?? "") || null,
+          start_year: row.start_year, end_year: row.end_year, degree: singleLineValue(row.degree ?? "") || null,
         })),
       };
       const values = {

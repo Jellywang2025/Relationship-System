@@ -47,7 +47,11 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   const destination = await create(page, "orgs", { name: "临浦市", node_type: "region", region_level: "city", parent_id: province });
   const office = await create(page, "orgs", {
     name: "洛汀市委办公室", node_type: "org", parent_id: city, region_id: city,
-    org_category: "hub_office", aliases: ["市党务办公室"],
+    org_category: "hub_office", aliases: ["市党务办公室"], lineage_group_id: "洛汀市委办公机构沿革",
+  });
+  await create(page, "orgs", {
+    name: "原洛汀市委秘书处", node_type: "org", parent_id: city, region_id: city,
+    lineage_group_id: "洛汀市委办公机构沿革",
   });
   const oldCommittee = await create(page, "orgs", { name: "洛汀市委", node_type: "org", parent_id: city, region_id: city });
   const nextCommittee = await create(page, "orgs", {
@@ -137,7 +141,8 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   const network = await read(page, `graph?focus_id=${a}&depth=1&max_tier=1`);
   const box = (await canvas.boundingBox())!;
   expect(network.nodes).toHaveLength(3);
-  const angle = network.nodes[1].id === b ? -2.42 : -.37;
+  const first = network.edges[0];
+  const angle = [first.official_a_id, first.official_b_id].includes(b) ? -2.42 : -.37;
   const radius = Math.min(box.width / 2 - 29, box.height / 2 - 48) * .88;
   const position = (fraction: number) => ({
     x: box.width / 2 + Math.cos(angle) * radius * fraction,
@@ -194,6 +199,17 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await page.getByLabel("结束年月").fill("2017-12");
   await page.getByRole("button", { name: "查询任职" }).click();
   await expect(page.getByRole("heading", { name: "3 位任职人员" })).toBeVisible();
+  const snapshotCheck = page.getByRole("checkbox", { name: "将周谨宁加入对比" }).locator("..");
+  for (const width of [390, 761, 768]) {
+    await page.setViewportSize({ width, height: 1024 });
+    const hitArea = await snapshotCheck.boundingBox();
+    expect.soft(hitArea?.height, `时光机勾选高度 ${width}px`).toBeGreaterThanOrEqual(44);
+    expect.soft(hitArea?.width, `时光机勾选宽度 ${width}px`).toBeGreaterThanOrEqual(44);
+    await snapshotCheck.click({ position: { x: 5, y: 5 } });
+    await expect(snapshotCheck.getByRole("checkbox")).toBeChecked();
+    await snapshotCheck.click({ position: { x: 5, y: 5 } });
+  }
+  await page.setViewportSize({ width: 1280, height: 1024 });
   await expect(page.getByText(/2015.01–2017.06 · 30个月/)).toBeVisible();
   const minimumRank = page.getByRole("combobox", { name: /最低在岗职级|至少一段任职达到/ });
   await minimumRank.selectOption("7");
@@ -214,10 +230,23 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await page.getByRole("button", { name: /洛汀市委办公室/ }).click();
   await expect(page.getByText("市党务办公室", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "关联任职记录" })).toBeVisible();
+  await expect(page.getByText("洛汀市委办公机构沿革", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "原洛汀市委秘书处", exact: true })).toBeVisible();
   await screenshot(page, "06-org-tree");
   await page.goto("/settings");
   await expect(page.getByRole("heading", { name: "账号安全与全库备份" })).toBeVisible();
-  await expect(page.getByLabel("API Key")).toHaveAttribute("placeholder", "已保存");
+  const key = page.getByLabel("API Key");
+  await expect(key).toHaveAttribute("placeholder", "已保存");
+  await expect(key).toHaveAttribute("type", "password");
+  await expect(key).toHaveValue("");
+  const rankTemplate = page.getByLabel("行政级别参考");
+  const defaultTemplate = await rankTemplate.inputValue();
+  expect(JSON.parse(defaultTemplate).description.length).toBeGreaterThan(0);
+  await rankTemplate.fill("{}");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByText("设置已保存", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "恢复默认", exact: true }).click();
+  await expect(rankTemplate).toHaveValue(defaultTemplate);
   await screenshot(page, "07-settings-backup");
 
   const phone = await browser.newPage({
@@ -238,6 +267,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     const mobileClues = phone.getByRole("region", { name: "关联人物" });
     await expect(mobileClues.getByText("Tier 1 强关联", { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await expect(mobileClues.getByText("间隔 11 个月", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(mobileClues.getByRole("button", { name: "确认关系", exact: true })).toBeInViewport();
     const elapsed = performance.now() - searchStart;
     await info.attach("手机检索至强关联证据", { body: JSON.stringify({ clicks: 1, ms: elapsed }), contentType: "application/json" });
     expect(elapsed).toBeLessThanOrEqual(5000);
@@ -265,6 +295,15 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
       await phone.goto(new URL(route, origin).href);
       await expect(ready).toBeVisible();
       await noOverflow(phone);
+      if (route === "/timeline") {
+        await phone.getByLabel("机构或行政区划").selectOption(city);
+        await phone.getByLabel("包含下辖机构").check();
+        await phone.getByLabel("起始年月").fill("2015-01");
+        await phone.getByLabel("结束年月").fill("2017-12");
+        await tap(phone.getByRole("button", { name: "查询任职" }));
+        await expect(phone.getByRole("heading", { name: "3 位任职人员" })).toBeVisible();
+        await screenshot(phone, "05-timemachine-mobile");
+      }
     }
     await page.goto("/");
     await expect(page.getByText("待人工核对队列", { exact: true }).locator("..").getByText("1", { exact: true })).toBeVisible();
@@ -275,6 +314,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await expect(page.getByRole("heading", { name: "疑似重名，请选择档案" })).toBeVisible();
     await page.getByRole("radio", { name: /合并至 周谨宁/ }).check();
     await expect(page.getByRole("heading", { name: "履历预览" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "日期核对", exact: true })).toHaveCount(1);
     await screenshot(page, "04-ingest-review");
     await page.getByRole("button", { name: /采纳并记住别名 · 洛汀市委办公室/ }).click();
     await page.getByRole("button", { name: "确认入库", exact: true }).click();
@@ -304,10 +344,10 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await expect(related.getByRole("link", { name: /沈怀舟/ })).toHaveCount(0);
 
     const oldDept = await create(page, "orgs", {
-      name: "组织部", node_type: "org", region_id: city, parent_id: city, org_category: "org_dept",
+      name: "组织部", node_type: "org", region_id: city, parent_id: province, org_category: "org_dept",
     });
     const nextDept = await create(page, "orgs", {
-      name: "组织部", node_type: "org", region_id: destination, parent_id: destination, org_category: "org_dept",
+      name: "组织部", node_type: "org", region_id: destination, parent_id: province, org_category: "org_dept",
     });
     const lead = await create(page, "officials", { name: "简宁舟" });
     const peer = await create(page, "officials", { name: "温以澜" });
