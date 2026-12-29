@@ -10,6 +10,33 @@ def read(client, path, **params):
     return response.json()
 
 
+def test_certain_parallel_periods_group_and_same_month_without_evidence_stays_separate(instance):
+    with instance.client() as client:
+        instance.login(client)
+        person = post(client, "/officials", name="同期任职人物")["id"]
+        path = f"/officials/{person}"
+        for rank, start, end in (
+            (6, 202001, 202012),
+            (3, 202004, 202008),
+            (4, 202201, 202201),
+            (5, 202201, 202201),
+        ):
+            post(
+                client,
+                path + "/tenures",
+                title=f"合成任职{rank}",
+                rank_level=rank,
+                start_ym=start,
+                end_ym=end,
+            )
+        detail = read(client, path)
+        (group,) = detail["tenure_groups"]
+        assert group["max_rank_level"] == 6
+        assert {
+            job["rank_level"] for job in detail["tenures"] if job["tenure_group_id"] == group["id"]
+        } == {3, 6}
+
+
 def test_ac07_merging_orgs_rebuilds_edges_with_canonical_evidence(instance):
     with instance.client() as client:
         instance.login(client)

@@ -109,11 +109,21 @@ def rank_suggestion(
 class TenureGroup:
     rows: list[dict]
     common: Period | None
+    extent: Period | None
     rank: int
+    needs_review: bool = False
+
+
+def certain_period(row: dict, period: Period | None) -> Period | None:
+    if not period:
+        return None
+    first = period.start + (11 if row["start_precision"] == "year" else 0)
+    last = period.end - (11 if row["end_precision"] == "year" and not row["is_current"] else 0)
+    return Period(first, last) if first <= last else None
 
 
 def derive_groups(rows: list[dict], evaluation_month: int) -> list[TenureGroup]:
-    """自动聚合有共同任职期的岗位。年份不确定及同月交接留给人工。"""
+    """自动聚合有共同任职期的岗位，识别年份擦边和链式重叠。"""
     groups: list[TenureGroup] = []
     eligible = sorted(
         ((row, window(row, evaluation_month)) for row in rows),
@@ -127,32 +137,39 @@ def derive_groups(rows: list[dict], evaluation_month: int) -> list[TenureGroup]:
     for row, period in eligible:
         if row["record_kind"] != "employment":
             continue
+        if row.get("group_split"):
+            period = None
+        certain = certain_period(row, period)
+        matches = []
+        uncertain = []
         for group in groups:
-            if row.get("group_split") or not period or not group.common:
+            if not period or not group.extent:
                 continue
-            shared = period.intersect(group.common)
-            if not shared:
-                continue
-            first = group.rows[0]
-            same_start = period.start == group.common.start
-            concurrent = row["is_concurrent"] or any(entry["is_concurrent"] for entry in group.rows)
-            if not (same_start or concurrent):
-                continue
-            if shared.months == 1 and not same_start:
-                continue
-            if not concurrent and any(
-                "year" in (entry["start_precision"], entry["end_precision"])
-                for entry in (first, row)
-            ):
-                continue
+            shared = certain.intersect(group.common) if certain and group.common else None
+            marked = row["is_concurrent"] or any(member["is_concurrent"] for member in group.rows)
+            same_assignment = (
+                marked
+                and period == group.extent
+                and all(period == window(member, evaluation_month) for member in group.rows)
+            )
+            if (shared and shared.months > 1) or same_assignment:
+                matches.append((group, shared))
+            elif (possible := group.extent.intersect(period)) and possible.months > 1:
+                uncertain.append(group)
+        if len(matches) == 1 and not uncertain:
+            group, shared = matches[0]
+            assert period is not None and group.extent is not None
+            group.extent = Period(
+                min(period.start, group.extent.start), max(period.end, group.extent.end)
+            )
             group.rows.append(row)
             group.common = shared
             group.rank = max(group.rank, row["rank_level"])
-            break
         else:
-            groups.append(
-                TenureGroup([row], None if row.get("group_split") else period, row["rank_level"])
-            )
+            conflicts = [group for group, _ in matches] + uncertain
+            for group in conflicts:
+                group.needs_review = True
+            groups.append(TenureGroup([row], certain, period, row["rank_level"], bool(conflicts)))
     return groups
 
 
@@ -245,3 +262,5 @@ def preview_groups(rows: list[dict]) -> None:
         members = [row["id"] for row in group.rows]
         for index in members:
             rows[index]["group_preview"] = {"rows": members, "max_rank_level": group.rank}
+            if group.needs_review and not rows[index].get("date_warning"):
+                rows[index]["date_warning"] = "任期存在不明确的重叠，请核对是否为同期兼职"
