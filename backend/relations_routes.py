@@ -13,6 +13,7 @@ from backend.relations_rules import TIERS, composite_score
 
 router = APIRouter(prefix="/api")
 MANUAL_TIERS = {"confirmed": 1, "high_suspect": 2, "to_verify": 3}
+PathRank = tuple[int, int, float]
 
 
 def dates(start: int | None, end: int | None) -> tuple[int | None, int | None]:
@@ -179,11 +180,16 @@ class RelationReader:
                 break
         return distance
 
-    def eligible_pairs(self, a_ids: set[str], b_ids: set[str] | None = None):
+    def eligible_pairs(
+        self,
+        a_ids: set[str],
+        *,
+        bridge: tuple[dict[str, PathRank], dict[str, PathRank]] | None = None,
+    ):
         """路径搜索只投影端点。完整证据只在已经选定的路径上读取。"""
-        if not a_ids or b_ids == set():
+        if not a_ids:
             return []
-        other = "" if b_ids is None else "AND {other} IN (SELECT value FROM json_each(:neighbors))"
+        other = "" if bridge is None else "AND {other} IN (SELECT key FROM json_each(:last))"
         query = " UNION ".join(
             f"""
             SELECT {anchor} AS a, {peer} AS b FROM {table}
@@ -207,25 +213,47 @@ class RelationReader:
                            IN (SELECT value FROM json_each(:rules)))
                 )
             """
-        limit = "" if b_ids is None else "LIMIT 5"
+        scores_join = ""
+        ordering = "ORDER BY p.a,p.b"
+        if bridge is not None:
+            scores_join = """
+                JOIN json_each(:first) AS initial_edge ON initial_edge.key=p.a
+                JOIN json_each(:last) AS final_edge ON final_edge.key=p.b
+            """
+            ordering = """
+                ORDER BY (coalesce(manual.priority,0)
+                    + (initial_edge.value ->> '$[0]') + (final_edge.value ->> '$[0]')) DESC,
+                    (coalesce(e.tier,manual.layer,3)
+                    + (initial_edge.value ->> '$[1]') + (final_edge.value ->> '$[1]')),
+                    (coalesce(e.composite_score,0)
+                    + (initial_edge.value ->> '$[2]') + (final_edge.value ->> '$[2]')) DESC,
+                    p.a,p.b LIMIT 5
+            """
+        first, last = bridge or ({}, {})
         return self.conn.execute(
             f"""
             WITH pairs(a,b) AS ({query})
-            SELECT p.a,p.b FROM pairs p
+            SELECT p.a,p.b,coalesce(manual.priority,0) AS priority,
+                coalesce(e.tier,manual.layer,3) AS layer,coalesce(e.composite_score,0) AS strength
+            FROM pairs p
             LEFT JOIN relation_edges e ON e.official_a_id=min(p.a,p.b) AND e.official_b_id=max(p.a,p.b)
             LEFT JOIN (
                 SELECT official_a_id,official_b_id,max(status IN (
                     SELECT value FROM json_each(:states)
-                )) AS confirmed,max(status='excluded') AS excluded
+                )) AS confirmed,max(status='excluded') AS excluded,
+                    max(status='confirmed') AS priority,
+                    min(CASE status WHEN 'confirmed' THEN 1 WHEN 'high_suspect' THEN 2 ELSE 3 END) AS layer
                 FROM manual_relations GROUP BY official_a_id,official_b_id
             ) manual ON manual.official_a_id=min(p.a,p.b) AND manual.official_b_id=max(p.a,p.b)
+            {scores_join}
             WHERE (e.tier<=:tier OR manual.confirmed) AND NOT coalesce(manual.excluded,0)
             {time_filter}
-            ORDER BY p.a,p.b {limit}
+            {ordering}
             """,
             {
                 "anchors": json.dumps(sorted(a_ids)),
-                "neighbors": json.dumps(sorted(b_ids or ())),
+                "first": json.dumps(first),
+                "last": json.dumps(last),
                 "tier": self.max_tier,
                 "states": json.dumps(
                     [status for status, tier in MANUAL_TIERS.items() if tier <= self.max_tier]
@@ -239,19 +267,38 @@ class RelationReader:
         ).fetchall()
 
     def shortest(self, start: str, end: str, limit: int) -> list[list[str]]:
-        first = {row["b"] for row in self.eligible_pairs({start})}
+        first = {
+            row["b"]: (row["priority"], row["layer"], row["strength"])
+            for row in self.eligible_pairs({start})
+        }
         if end in first:
             return [[start, end]]
         if not first or limit == 1:
             return []
-        last = {row["b"] for row in self.eligible_pairs({end})}
+        last = {
+            row["b"]: (row["priority"], row["layer"], row["strength"])
+            for row in self.eligible_pairs({end})
+        }
         if not last:
             return []
-        if shared := first & last:
-            return [[start, middle, end] for middle in sorted(shared)[:5]]
+        if shared := first.keys() & last.keys():
+
+            def middle_rank(middle: str):
+                first_edge, final_edge = first[middle], last[middle]
+                return (
+                    -first_edge[0] - final_edge[0],
+                    first_edge[1] + final_edge[1],
+                    -first_edge[2] - final_edge[2],
+                    middle,
+                )
+
+            return [[start, middle, end] for middle in sorted(shared, key=middle_rank)[:5]]
         if limit == 2:
             return []
-        return [[start, row["a"], row["b"], end] for row in self.eligible_pairs(first, last)]
+        return [
+            [start, row["a"], row["b"], end]
+            for row in self.eligible_pairs(set(first), bridge=(first, last))
+        ]
 
 
 Tier = Annotated[int, Query(ge=1, le=3)]

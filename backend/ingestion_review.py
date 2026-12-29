@@ -48,6 +48,7 @@ class ReviewTenure(TenureInput):
     confirm_date_evidence: bool = False
     confirm_role_change: bool = False
     expected_rank_level: Rank | None = None
+    confirm_rank_change: bool = False
 
 
 class ProfileValues(Input):
@@ -170,6 +171,7 @@ def tenure_change(
     *,
     consider_role: bool = False,
     expected_rank: int | None = None,
+    confirm_rank: bool = False,
 ) -> tuple[str, str | None, int | None]:
     if not official_id:
         return "added", None, None
@@ -208,7 +210,7 @@ def tenure_change(
         return "ambiguous", None, None
     if expected_rank is not None and old_rank != expected_rank:
         return "conflict", None, old_rank
-    rank_changed = expected_rank is not None and old_rank != row.rank_level
+    rank_changed = (confirm_rank or expected_rank is not None) and old_rank != row.rank_level
     closing = row.end_ym is not None and previous["end_ym"] is None
     role_changed = consider_role and (
         row.role_type != previous["role_type"]
@@ -366,10 +368,12 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         ]
     facts = []
     affected_orgs = set()
+    manually_ranked = set()
     indexed_ids: dict[int, str] = {}
     seen = set()
     for index, row in enumerate(rows):
-        if row.expected_rank_level is not None and "rank_level" not in row.model_fields_set:
+        rank_review = row.confirm_rank_change or row.expected_rank_level is not None
+        if rank_review and "rank_level" not in row.model_fields_set:
             raise HTTPException(422, "请提供核对后的职级")
         quote = row.source_quote
         if not quote or not quote.strip() or quote not in source["raw_text"]:
@@ -397,12 +401,13 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         if identity in seen:
             raise HTTPException(422, "同一次审核包含重复的履历段")
         seen.add(identity)
-        change, existing, _ = tenure_change(
+        change, existing, old_rank = tenure_change(
             conn,
             identifier,
             row,
             consider_role=row.confirm_role_change,
             expected_rank=row.expected_rank_level,
+            confirm_rank=row.confirm_rank_change,
         )
         if change == "unresolved_org":
             raise HTTPException(409, "已有同名履历已绑定标准机构，请选定这段履历的机构再更新")
@@ -426,8 +431,9 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                 update["role_type"] = row.role_type
                 if "explicit_principal_name" in row.model_fields_set:
                     update["explicit_principal_name"] = row.explicit_principal_name
-            if row.expected_rank_level is not None:
+            if rank_review and row.rank_level != old_rank:
                 update["rank_level"] = row.rank_level
+                manually_ranked.add(existing)
             facts.append(update)
         else:
             tenure_id = new_id()
@@ -443,6 +449,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                             "confirm_date_evidence",
                             "confirm_role_change",
                             "expected_rank_level",
+                            "confirm_rank_change",
                         }
                     ),
                     "id": tenure_id,
@@ -478,6 +485,10 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
             "source_doc_id": source["id"],
             "tenures": facts,
         },
+    )
+    conn.executemany(
+        "UPDATE tenures SET is_manually_edited=1 WHERE official_id=? AND id=?",
+        [(identifier, tenure_id) for tenure_id in manually_ranked],
     )
     for group in groups:
         write_group(conn, identifier, new_id(), group, update=False)

@@ -34,21 +34,21 @@ const dateEvidenceFields = [
   "start_ym", "end_ym", "is_current", "source_quote",
 ] as const;
 const roleEvidenceFields = ["role_type", "explicit_principal_name", "is_acting", "is_concurrent"] as const;
+const tenureIdentityFields = ["record_kind", "raw_org_name", "org_node_id", "title", "start_ym"] as const;
 
 function changeRow(row: EditedRow, change: Partial<EditedRow>): EditedRow {
   const updated = { ...row, ...change };
   const dateChanged = dateEvidenceFields.some((field) => row[field] !== updated[field]);
   if (dateChanged) {
     updated.confirm_date_evidence = false;
-    updated.rankEdited = false;
   }
   if (dateChanged || roleEvidenceFields.some((field) => row[field] !== updated[field])) {
     updated.confirm_role_change = false;
   }
   if (dateChanged || row.rank_level !== updated.rank_level || row.group !== updated.group ||
     row.is_concurrent !== updated.is_concurrent) updated.group_preview = undefined;
-  if (["record_kind", "raw_org_name", "org_node_id", "newOrg", "title", "source_quote",
-    "role_type", "is_acting"].some((field) => field in change)) updated.rank_level = 0;
+  if (!updated.rankEdited && ["record_kind", "raw_org_name", "org_node_id", "newOrg", "title",
+    "source_quote", "role_type", "is_acting"].some((field) => field in change)) updated.rank_level = 0;
   return updated;
 }
 
@@ -230,7 +230,10 @@ export function IngestionReview({ task, busy, next, submit }: {
       source_quote: row.source_quote, org_node_id: row.org_node_id, remember_alias: row.remember_alias ?? false,
       confirm_date_evidence: row.confirm_date_evidence ?? false,
       confirm_role_change: row.confirm_role_change ?? false,
-      expected_rank_level: target && row.rankEdited ? diff[row.key]?.existing_rank_level ?? undefined : undefined,
+      confirm_rank_change: Boolean(target && row.rankEdited),
+      expected_rank_level: target && row.rankEdited && row.newOrg === undefined &&
+        tenureIdentityFields.every((field) => row[field] === draft?.tenures[row.key]?.[field])
+        ? diff[row.key]?.existing_rank_level ?? undefined : undefined,
       new_org: row.newOrg === undefined ? null : {
         name: row.newOrg, node_type: "org", parent_id: row.region, region_id: row.region,
       },
@@ -255,6 +258,7 @@ export function IngestionReview({ task, busy, next, submit }: {
                 decide({ name: official.name, choice: person.id }); confirmProfile({});
                 setRows((previous) => previous.map((row) => ({
                   ...row, confirm_role_change: false, rankEdited: false,
+                  rank_level: draft?.tenures[row.key]?.rank_level ?? 0,
                 })));
               }} />
             <span><strong>合并至 {person.name}</strong>

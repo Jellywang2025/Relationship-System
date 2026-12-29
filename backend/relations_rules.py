@@ -21,6 +21,10 @@ LEADERS = {"top_leader", "deputy_leader"}
 CORE_TEAM = LEADERS | {"committee_member"}
 FUZZY_NOTE = "年份精度擦边，请核实月份"
 FUZZY_WEIGHT = 0.4
+DATE_WORD = r"(?:[12]\d{3}(?:年(?:\d{1,2}月)?|[-./]\d{1,2})?|至今|迄今|今)"
+SERVICE_DATES = (
+    rf"(?:[，,]?\s*(?:于|自|从)?\s*{DATE_WORD}(?:\s*[至到—–－-]\s*{DATE_WORD})?(?:期间)?)?"
+)
 
 
 @dataclass(frozen=True)
@@ -293,7 +297,7 @@ def explicit(aide: Job, owner: Person, principal: Person, name_owners: dict[str,
             continue
         for own_name in owner.names:
             pattern = r"(?:^|[。！？；，、;\n]\s*)" + re.escape(own_name)
-            pattern += r"(?:同志)?(?:曾|兼)?(?:担任|任|为)\s*" + service
+            pattern += r"(?:同志)?" + SERVICE_DATES + r"\s*(?:曾|兼)?(?:担任|任|为)\s*" + service
             if name_owners[own_name] == {owner.id} and re.search(pattern, quote):
                 return True
     return False

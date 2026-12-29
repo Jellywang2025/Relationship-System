@@ -81,12 +81,16 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
   await rowEditor.getByLabel("开始年月", { exact: true }).fill("2012");
   await expect(dateApproval).not.toBeChecked();
   await rowEditor.getByLabel("开始年月", { exact: true }).fill("2011");
+  await rowEditor.getByLabel("人工级别", { exact: true }).fill("5");
+  await rowEditor.getByRole("combobox", { name: "任职角色", exact: true }).selectOption("dept_head");
+  await expect(rowEditor.getByLabel("人工级别", { exact: true })).toHaveValue("5");
   await page.getByRole("button", { name: /采纳并记住别名 · 澄屿市委办公室/ }).first().click();
   await page.getByRole("button", { name: /确认入库 · 下一条 陆绮湉/ }).click();
   await expect(page.getByRole("button", { name: "陆绮湉 · 待人工核对" })).toHaveAttribute("aria-pressed", "true");
   const stored = await page.request.get("/api/officials/" + profile);
   const saved = await stored.json();
   expect(saved.tenures).toHaveLength(4);
+  expect(saved.tenures.find((row: { title: string }) => row.title === "综合科科长").rank_level).toBe(5);
   expect(saved.birth_ym).toBe(197110);
   expect(saved.tenures.filter((row: { org_node_id: string }) => row.org_node_id === office)).toHaveLength(2);
   expect(saved.tags).toEqual(["继续核对"]);

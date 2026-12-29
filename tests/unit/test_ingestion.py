@@ -126,7 +126,10 @@ def test_audit_preview_and_confirmed_tenures_use_the_same_derived_rank(instance,
         assert detail["tenure_groups"][0]["max_rank_level"] == 7
 
 
-def test_audit_rank_edit_updates_existing_tenure_and_checks_the_original_rank(instance, offline):
+@pytest.mark.parametrize("expected", [True, False])
+def test_audit_rank_edit_updates_existing_tenure_and_checks_the_original_rank(
+    instance, offline, expected
+):
     offline(lambda _: reply(fixture_draft()))
     with instance.client() as client:
         assert instance.login(client).is_success
@@ -148,7 +151,6 @@ def test_audit_rank_edit_updates_existing_tenure_and_checks_the_original_rank(in
             "end_ym": 2016,
             "rank_level": 4,
             "source_quote": RAW.split("。")[0] + "。",
-            "expected_rank_level": 3,
         }
         body = {
             "revision": details(client, second)["revision"],
@@ -157,11 +159,18 @@ def test_audit_rank_edit_updates_existing_tenure_and_checks_the_original_rank(in
             "tenures": [row],
         }
         endpoint = TASKS + "/" + second["id"] + "/commit"
-        assert client.post(endpoint, json=body).status_code == 409
-        row["expected_rank_level"] = 0
+        if expected:
+            row["expected_rank_level"] = 3
+            assert client.post(endpoint, json=body).status_code == 409
+            row["expected_rank_level"] = 0
+        else:
+            row["confirm_rank_change"] = True
         assert post(client, endpoint, body)["status"] == "committed"
         profile = client.get("/api/officials/" + person).json()
         assert profile["highest_rank_level"] == 4
+        assert next(row for row in profile["tenures"] if row["title"] == "联络科科长")[
+            "is_manually_edited"
+        ]
 
 
 def test_audit_school_alias_refreshes_previous_alumni_relationship(instance, offline):

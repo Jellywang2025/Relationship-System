@@ -29,10 +29,42 @@ def test_secretary_evidence_stays_with_its_subject(instance):
             source_quote="李甲任办公室秘书，王乙任陈丙的秘书。",
         )
         assert read(client, f"/officials/{a}/relations") == {"items": []}
-        add_tenure(client, a, "秘书", 202101, 202112, source_quote="李甲曾任陈丙的秘书。")
+        add_tenure(
+            client,
+            a,
+            "秘书",
+            202101,
+            202112,
+            source_quote="李甲于2021年1月至2021年12月任陈丙的秘书。",
+        )
         (edge,) = read(client, f"/officials/{a}/relations")["items"]
         assert edge["matched_rules"] == ["SECRETARY_AIDE"]
         assert edge["evidence"][0]["principal_id"] == b
+
+
+def test_path_limit_prefers_routes_with_confirmed_edges(instance):
+    with instance.client() as client:
+        instance.login(client)
+        ids = sorted(post(client, "/officials", name=f"合成档案{i}")["id"] for i in range(8))
+        start, *middles, end = ids
+        first = post(client, "/orgs", name="合成先任机构", node_type="org")["id"]
+        second = post(client, "/orgs", name="合成后任机构", node_type="org")["id"]
+        for person in (start, *middles):
+            add_tenure(client, person, "先任", 201801, 201812, org_node_id=first)
+        for person in (*middles, end):
+            add_tenure(client, person, "后任", 202001, 202012, org_node_id=second)
+        post(
+            client,
+            "/manual-relations",
+            status="confirmed",
+            relation_type="colleague_team",
+            official_a_id=start,
+            official_b_id=middles[-1],
+        )
+        paths = read(client, "/paths", from_id=start, to_id=end)["paths"]
+        assert len(paths) == 5
+        assert paths[0]["nodes"][1]["id"] == middles[-1]
+        assert paths[0]["edges"][0]["manual_status"] == "confirmed"
 
 
 def test_rank_difference_alone_cannot_turn_coworker_promotion_into_following(instance):
