@@ -90,10 +90,16 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
   await expect(profiles).toHaveCount(4);
   await expect(page.getByRole("heading", { name: "研判专题" })).toBeVisible();
   await screenshot(page, "01-home");
+  let matchingSearches = 0;
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/search" && url.searchParams.get("q") === "澄屿档案办") matchingSearches++;
+  });
   await page.getByLabel("全局搜索").fill("澄屿档案办");
   await expect(page.getByRole("region", { name: "全局搜索结果" }).getByRole("link", { name: "示例员甲" })).toBeVisible();
   await page.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(profiles).toHaveCount(4);
+  expect.soft(matchingSearches).toBe(1);
   await screenshot(page, "01-search-results");
 
   await page.getByRole("link", { name: "机构树治理" }).click();
@@ -104,6 +110,12 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
   await page.getByLabel("查找机构").clear();
   await page.getByRole("heading", { name: "机构树治理" }).click();
   await screenshot(page, "06-org-tree");
+  await page.getByRole("button", { name: "编辑属性" }).click();
+  await page.getByLabel("标准名称").fill("澄屿市档案协调办公室草稿");
+  await page.getByRole("button", { name: "合并或删除" }).click();
+  await expect(page.getByLabel("保留的目标机构")).toBeVisible();
+  await page.getByRole("button", { name: "编辑属性" }).click();
+  await expect.soft(page.getByLabel("标准名称")).toHaveValue("澄屿市档案协调办公室草稿", { timeout: 1500 });
 
   await page.getByRole("link", { name: "时光机" }).click();
   await page.getByLabel("机构或行政区划").selectOption(city);
@@ -120,6 +132,16 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
   await page.getByRole("link", { name: "系统设置" }).click();
   await expect(page.getByRole("heading", { name: "账号安全与全库备份" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "履历解析模型" })).toBeVisible();
+  const template = page.getByRole("textbox", { name: /^抽取指令/ });
+  const initialTemplate = await template.inputValue();
+  await template.fill("");
+  const templateSummary = page.getByText("抽取指令与定级参考", { exact: true });
+  await templateSummary.click();
+  await expect(template).toBeHidden();
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect.soft(template).toBeVisible({ timeout: 1500 });
+  if (!await template.isVisible()) await templateSummary.click();
+  await template.fill(initialTemplate);
   await page.getByLabel("API Base URL").fill("https://model.example.test/v1");
   await page.getByLabel("模型名称").fill("archive-extractor");
   await page.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));
@@ -138,6 +160,7 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
   await screenshot(page, "07-account");
   await page.goto(profile);
   await expect(page.getByRole("heading", { name: "履历时间线" })).toBeVisible();
+  await expect.soft(page.locator(".dossier-heading")).toContainText("澄屿市", { timeout: 1500 });
   await screenshot(page, "02-profile");
 
   const mobile = await browser.newContext({
@@ -165,6 +188,25 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
     await page.getByRole("button", { name: "私有研判" }).click();
     await expect(page.getByRole("paragraph").filter({ hasText: "核对两段任职的交接月份。" })).toBeVisible();
     await screenshot(page, "02-profile-research");
+
+    await phone.goto("/timeline");
+    await phone.getByLabel("机构或行政区划").selectOption(city);
+    await phone.getByLabel("包含下辖机构").check();
+    await phone.getByLabel("起始年月").fill("2015-01");
+    await phone.getByLabel("结束年月").fill("2018-12");
+    await phone.getByRole("button", { name: "查询任职" }).tap();
+    const choose = phone.getByRole("checkbox", { name: "将示例员甲加入对比" });
+    await expect(choose).toBeVisible();
+    const touchTarget = await choose.evaluate((control: HTMLInputElement) => {
+      const rect = control.labels?.[0]?.getBoundingClientRect();
+      return { width: rect?.width ?? 0, height: rect?.height ?? 0 };
+    });
+    expect.soft(touchTarget.width).toBeGreaterThanOrEqual(44);
+    expect.soft(touchTarget.height).toBeGreaterThanOrEqual(44);
+    await choose.tap();
+    await expect(choose).toBeChecked();
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await screenshot(phone, "05-timemachine-mobile");
   } finally {
     await mobile.close();
   }

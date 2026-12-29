@@ -11,7 +11,7 @@ const categories = { party_committee: "党委", government: "政府", hub_office
   legislature_cppcc: "人大政协", training: "党校培训", other: "其他" };
 
 function OrgEditor({ org, orgs, mode, onSaved }: {
-  org?: Org; orgs: Org[]; mode: "edit" | "merge"; onSaved: (id: string) => void;
+  org?: Org; orgs: Org[]; mode: "edit" | "merge" | null; onSaved: (id: string) => void;
 }) {
   const [baseline, setBaseline] = useState(org);
   const [kind, setKind] = useState(org?.node_type ?? "org");
@@ -19,10 +19,10 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
   const action = useAction();
   const others = orgs.filter((node) => node.id !== org?.id);
   const path = org ? `/api/orgs/${org.id}` : "/api/orgs";
-  return <section className="panel stack records-panel">
-    <h2>{org ? mode === "edit" ? "编辑机构属性" : "合并或删除机构" : "新建机构或区划"}</h2>
+  return <div hidden={mode === null}><section className="panel stack records-panel">
+    <h2>{org ? mode === "merge" ? "合并或删除机构" : "编辑机构属性" : "新建机构或区划"}</h2>
     {action.message}
-    {mode === "edit" && <RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
+    <div hidden={mode !== "edit"}><RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
       const values = {
         name: field(data, "name"), node_type: kind, parent_id: nullable(data, "parent"),
         region_id: nullable(data, "region"), region_level: nullable(data, "level"),
@@ -61,7 +61,7 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
       <label>历史沿革组<input name="lineage" list="lineage-groups" maxLength={256} defaultValue={baseline?.lineage_group_id ?? ""} /></label>
       <datalist id="lineage-groups">{[...new Set(orgs.flatMap((node) => node.lineage_group_id || []))]
         .map((value) => <option key={value} value={value} />)}</datalist>
-    </RecordForm>}
+    </RecordForm></div>
     {org && mode === "merge" && <div className="stack">
       <RecordForm className="stack" button="合并到目标" busy={action.busy} submit={(data) => {
         const target = others.find((node) => node.id === field(data, "target"));
@@ -81,7 +81,7 @@ function OrgEditor({ org, orgs, mode, onSaved }: {
           void action.run(async () => { await removeRecord(path); onSaved(""); }, "机构已删除");
       }}>删除机构</button>
     </div>}
-  </section>;
+  </section></div>;
 }
 
 export function Organizations() {
@@ -211,7 +211,7 @@ export function Organizations() {
             </section>
           </>}
         </>}
-        {(active || creating) && mode && <OrgEditor key={`${selected}-${revision}-${mode}`} org={active} orgs={orgs} mode={mode}
+        {(active || creating) && <OrgEditor key={`${selected}-${revision}`} org={active} orgs={orgs} mode={mode}
           onSaved={(id) => {
             if (id !== selected) setMode(null);
             setSelected(id);

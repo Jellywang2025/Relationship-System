@@ -181,7 +181,7 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
               {busy === "test-llm" ? "正在测试…" : "测试模型连通性"}
             </button>
           </div>
-          <details open className="template-panel">
+          <details open className="template-panel" onInvalid={(event) => { event.currentTarget.open = true; }}>
             <summary>抽取指令与定级参考</summary>
             <div className="form-grid">
               <label className="whole">抽取指令

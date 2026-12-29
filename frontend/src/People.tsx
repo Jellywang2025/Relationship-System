@@ -45,6 +45,7 @@ export function People({ archive = false }: { archive?: boolean }) {
           query: parameters.get("q") ?? "",
           change: (value) => change("q", value),
           submit: () => change("q", (parameters.get("q") ?? "").trim()),
+          result,
         }} />
         <select aria-label="当前状态" value={parameters.get("status") ?? ""}
           onChange={(event) => change("status", event.target.value)}>
@@ -232,6 +233,11 @@ function OfficialRecord({ id }: { id: string }) {
   if (!profile || !orgs.data) {
     return <Loading busy={result.busy || orgs.busy} error={result.error || orgs.error} />;
   }
+  const hometown = orgs.data.items.find((org) => org.id === profile.hometown_region_id)?.name;
+  const basics = [
+    profile.gender, profile.birth_ym && dateLabel(profile.birth_ym, profile.birth_precision ?? undefined),
+    profile.ethnicity, hometown,
+  ].filter(Boolean).join(" · ");
   return <div className="stack dossier">
     <header className="panel dossier-heading">
       <div className="dossier-identity">
@@ -240,10 +246,7 @@ function OfficialRecord({ id }: { id: string }) {
           <span className="badge rank-badge">{ranks[profile.highest_rank_level]}</span>
         </div>
         {profile.current_title && <p className="dossier-title">{profile.current_title}</p>}
-        <p className="muted numeric">{[
-          profile.gender, profile.birth_ym && dateLabel(profile.birth_ym, profile.birth_precision ?? undefined),
-          profile.ethnicity, profile.hometown_name,
-        ].filter(Boolean).join(" · ")}</p>
+        {basics && <p className="muted numeric">{basics}</p>}
         {profile.tags.length > 0 && <div className="records-controls">
           {profile.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}
         </div>}

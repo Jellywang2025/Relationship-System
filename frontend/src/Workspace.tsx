@@ -23,7 +23,12 @@ export function Brand() {
   );
 }
 
-type SearchControls = { query: string; change: (value: string) => void; submit: () => void };
+type SearchControls = {
+  query: string;
+  change: (value: string) => void;
+  submit: () => void;
+  result: { data?: Items<Person>; busy: boolean; error?: string };
+};
 
 export function GlobalSearch({ controls }: { controls?: SearchControls }) {
   const navigate = useNavigate();
@@ -31,7 +36,8 @@ export function GlobalSearch({ controls }: { controls?: SearchControls }) {
   const [draft, setDraft] = useState("");
   const query = controls?.query ?? draft;
   const search = query.trim() ? new URLSearchParams({ q: query.trim() }).toString() : "";
-  const suggestions = useLoad<Items<Person>>(open && search ? "/api/search?" + search : null, 175);
+  const directSearch = useLoad<Items<Person>>(!controls && open && search ? "/api/search?" + search : null, 175);
+  const suggestions = controls?.result ?? directSearch;
   return <div className="global-search" onFocus={() => setOpen(true)} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}>
