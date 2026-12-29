@@ -215,6 +215,145 @@ def test_manual_portrait_rejects_a_grade_guessed_from_training(instance, offline
 
 
 @pytest.mark.parametrize(
+    ("quote", "invalid_quote", "wrong", "correct"),
+    [
+        (
+            "毕业于合成晨星大学附属中学",
+            "毕业于合成晨星大学",
+            {"school": "合成晨星大学"},
+            {"school": "合成晨星大学附属中学"},
+        ),
+        (
+            "合成晨星大学附属中学毕业",
+            "合成晨星大学附属中学毕业",
+            {"school": "合成晨星大学"},
+            {"school": "合成晨星大学附属中学"},
+        ),
+        (
+            "2018年毕业于合成晨星大学",
+            "2018年毕业于合成晨星大学",
+            {"school": "合成晨星大学", "start_year": 2018},
+            {"school": "合成晨星大学", "end_year": 2018},
+        ),
+        (
+            "2018年从合成晨星大学毕业",
+            "2018年从合成晨星大学毕业",
+            {"school": "合成晨星大学", "start_year": 2018},
+            {"school": "合成晨星大学", "end_year": 2018},
+        ),
+        (
+            "2009年入读合成晨星大学，2018年毕业",
+            "2009年入读合成晨星大学，2018年毕业",
+            {"school": "合成晨星大学", "start_year": 2018},
+            {"school": "合成晨星大学", "start_year": 2009, "end_year": 2018},
+        ),
+        (
+            "2010年至2014年在合成晨星大学公共管理专业学习",
+            "2010年至2014年在合成晨星大学公共管理专业学习",
+            {"school": "合成晨星大学", "end_year": 2010},
+            {"school": "合成晨星大学", "start_year": 2010, "end_year": 2014},
+        ),
+    ],
+)
+def test_education_requires_the_named_school_and_direction_of_years(
+    instance, offline, quote, invalid_quote, wrong, correct
+):
+    draft = draft_with_portrait()
+    draft["official"] = {"name": NAME, "name_quote": NAME}
+    invalid_draft = {
+        **draft,
+        "official": {**draft["official"], "education": [{**wrong, "source_quote": invalid_quote}]},
+    }
+    corrected_draft = {
+        **draft,
+        "official": {**draft["official"], "education": [{**correct, "source_quote": quote}]},
+    }
+    raw = f"{NAME}。{quote}。{JOB}。"
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = queue(client, raw)
+        body = {
+            "revision": task["revision"],
+            "decision": "new",
+            "official": {"name": NAME, "education": [wrong]},
+            "profile_evidence": {"education_quotes": [invalid_quote]},
+        }
+        assert client.post(commit_url(task), json=body).status_code == 422
+        assert client.get("/api/officials").json()["items"] == []
+        body["official"]["education"] = [correct]
+        body["profile_evidence"]["education_quotes"] = [quote]
+        receipt = post(client, commit_url(task), body)
+        archive = client.get("/api/officials/" + receipt["official_id"]).json()
+        assert {key: archive["education"][0][key] for key in correct} == correct
+
+        offline(lambda _: reply(invalid_draft))
+        assert queue(client, raw)["status"] == "failed"
+        offline(lambda _: reply(corrected_draft))
+        rechecked = queue(client, raw)
+        assert rechecked["status"] == "pending_review"
+        assert {
+            key: rechecked["draft"]["official"]["education"][0][key] for key in correct
+        } == correct
+
+
+@pytest.mark.parametrize("qualified", [True, False])
+def test_hometown_short_path_keeps_province_scope_and_requires_selection(
+    instance, offline, qualified
+):
+    draft = draft_with_portrait()
+    hometown = "合成柳湾合成鹤汀" if qualified else "合成鹤汀"
+    quote = "籍贯：" + hometown
+    raw = RAW.replace(HOME_QUOTE, quote)
+    draft["official"].update(hometown_text=hometown, hometown_quote=quote)
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        east, west = [
+            post(
+                client,
+                "/api/orgs",
+                {
+                    "node_type": "region",
+                    "region_level": "province",
+                    "name": name,
+                },
+            )["id"]
+            for name in ("合成柳湾省", "合成竹海省")
+        ]
+        correct, other = [
+            post(
+                client,
+                "/api/orgs",
+                {
+                    "node_type": "region",
+                    "region_level": "city",
+                    "name": "合成鹤汀市",
+                    "parent_id": parent,
+                },
+            )["id"]
+            for parent in (east, west)
+        ]
+        task = queue(client, raw)
+        assert task["status"] == "pending_review"
+        profile = task["draft"]["official"]
+        assert profile["hometown_region_id"] is None
+        candidates = {row["id"] for row in task["draft"]["hometown_choices"]}
+        body = {"revision": task["revision"], "decision": "new", "official": profile}
+        if qualified:
+            profile["hometown_region_id"] = other
+            assert client.post(commit_url(task), json=body).status_code == 422
+            assert client.get("/api/officials").json()["items"] == []
+            profile["hometown_region_id"] = correct
+        saved = post(client, commit_url(task), body)
+        assert candidates == ({correct} if qualified else {correct, other})
+        archive = client.get("/api/officials/" + saved["official_id"]).json()
+        assert archive["hometown_region_id"] == (correct if qualified else None)
+
+
+@pytest.mark.parametrize(
     "unsupported",
     ["birthplace", "training", "hometown_id", "gender", "degree", "degree_in_progress"],
 )

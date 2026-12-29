@@ -107,6 +107,12 @@ PROFILE_CUES = {
 PROFILE_DELIMITERS = r"\s，,、；;。！!？?：:（）()"
 SCHOOL_PREFIX = r"(?:就读(?:于)?|毕业(?:于)?|考入|入读|(?:毕业)?院校\s*[:：]|学校\s*[:：])"
 SCHOOL_SUFFIX = r"(?:就读|毕业|在读|攻读|学历|学籍|专业学习)"
+SCHOOL_NAME_END = r"(?!\s*(?:的\s*)?(?:附属|附设|附中|附小))"
+EDUCATION_YEAR_SUFFIX = r"(?:\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?)?"
+EDUCATION_YEAR_RANGE = re.compile(
+    rf"(?<!\d)(\d{{4}}){EDUCATION_YEAR_SUFFIX}\s*(?:至|到|[-—–－～~])\s*"
+    rf"(\d{{4}})(?!\d){EDUCATION_YEAR_SUFFIX}"
+)
 
 
 def profile_quote_supported(field: str, value: str, quote: str | None, raw: str) -> bool:
@@ -123,18 +129,40 @@ def profile_quote_supported(field: str, value: str, quote: str | None, raw: str)
     return any(match[0] in quote for match in re.finditer(pattern, raw))
 
 
+def education_years_supported(row: Education, clause: str) -> bool:
+    if row.start_year is None and row.end_year is None:
+        return True
+    ranges = EDUCATION_YEAR_RANGE.findall(clause)
+    school_location = rf"(?:(?:于|在|从)\s*{re.escape(row.school)}\s*)?"
+    for side, year, event in (
+        (0, row.start_year, r"(?:入读|入学|考入|开始就读)"),
+        (1, row.end_year, "毕业"),
+    ):
+        if year is None or any(pair[side] == str(year) for pair in ranges):
+            continue
+        date = rf"(?<!\d){year}(?!\d){EDUCATION_YEAR_SUFFIX}"
+        if not re.search(
+            rf"{date}\s*{school_location}{event}|{event}(?:年份|时间)?\s*[:：]\s*{date}",
+            clause,
+        ):
+            return False
+    return True
+
+
 def education_quote_supported(row: Education, quote: str | None, raw: str) -> bool:
     if not quote or quote not in raw:
         return False
-    school = re.escape(row.school)
+    school = re.escape(row.school) + SCHOOL_NAME_END
+    # 从整份原文判定名称边界，避免摘录截去紧跟母体校名的附属学校。
+    school_mentions = re.findall(
+        rf"{SCHOOL_PREFIX}\s*{school}"
+        rf"|(?<!任)(?<!就职于){school}[^，,。；;\n]{{0,48}}?{SCHOOL_SUFFIX}",
+        raw,
+    )
     for clause in re.split(
         r"[。；;\n]|[，,](?=\s*(?:后|曾|又|随后)?(?:于|在|就读|毕业|考入|入读))", quote
     ):
-        if not re.search(
-            rf"{SCHOOL_PREFIX}\s*{school}"
-            rf"|(?<!任)(?<!就职于){school}[^，,。；;\n]{{0,48}}{SCHOOL_SUFFIX}",
-            clause,
-        ):
+        if not any(mention in clause for mention in school_mentions):
             continue
         if row.major and not re.search(
             rf"{re.escape(row.major)}\s*专业|专业\s*[:：]\s*{re.escape(row.major)}", clause
@@ -147,10 +175,7 @@ def education_quote_supported(row: Education, quote: str | None, raw: str) -> bo
             clause,
         ):
             continue
-        if all(
-            year is None or re.search(rf"(?<!\d){year}(?!\d)", clause)
-            for year in (row.start_year, row.end_year)
-        ):
+        if education_years_supported(row, clause):
             return True
     return False
 

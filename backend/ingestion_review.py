@@ -157,25 +157,26 @@ def hometown_choices(conn: sqlite3.Connection, raw_name: str | None) -> list[dic
         dict(row)
         for row in conn.execute(
             """
-            WITH RECURSIVE paths(id, parent_id, name) AS (
+            WITH RECURSIVE regions(id, parent_id, name) AS (
                 SELECT id, parent_id, short_name(name) FROM org_nodes WHERE node_type='region'
+            ), labels(id, parent_id, name) AS (
+                SELECT id, parent_id, name FROM regions
                 UNION ALL
-                SELECT child.id, parent.parent_id, short_name(parent.name) || child.name
-                FROM paths child JOIN org_nodes parent ON parent.id=child.parent_id
-                WHERE parent.node_type='region'
+                SELECT id, parent_id, substr(name, 1, length(name) - 1) FROM regions
+                WHERE length(name) > 1 AND substr(name, -1) IN ('省', '市', '县', '区')
+            ), paths(id, parent_id, name) AS (
+                SELECT id, parent_id, name FROM labels
+                UNION ALL
+                SELECT child.id, parent.parent_id, parent.name || child.name
+                FROM paths child JOIN labels parent ON parent.id=child.parent_id
             )
             SELECT id, name FROM org_nodes WHERE node_type='region' AND (
-                id IN (
-                    SELECT id FROM paths WHERE name=? OR (
-                        substr(name, -1) IN ('省', '市', '县', '区')
-                        AND substr(name, 1, length(name) - 1)=?
-                    )
-                ) OR id IN (
+                id IN (SELECT id FROM paths WHERE name=?) OR id IN (
                     SELECT org_node_id FROM org_aliases WHERE short_name(alias_name)=?
                 )
             ) ORDER BY name, id
             """,
-            (name, name, name),
+            (name, name),
         )
     ]
 
