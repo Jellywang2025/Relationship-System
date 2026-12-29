@@ -24,6 +24,7 @@ export type Evidence = {
   mode?: "transfer" | "promotion";
   leader_id?: string;
   follower_id?: string;
+  prior_tenure_ids?: string[];
 };
 
 export type Edge = {

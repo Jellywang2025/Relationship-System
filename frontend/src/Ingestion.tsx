@@ -139,7 +139,7 @@ export function Ingestion() {
   const official = parameters.get("official") || undefined;
   const [mode, setMode] = useState<Mode>(paste ? "paste" : "batch");
   const [editing, setEditing] = useState(paste);
-  const [receipt, setReceipt] = useState<{ official: string; name: string }>();
+  const [receipt, setReceipt] = useState<{ task: string; official: string; name: string }>();
   const [list, setList] = useState<TaskList>();
   const [batch, setBatch] = useState<string>();
   const [offset, setOffset] = useState(0);
@@ -204,7 +204,7 @@ export function Ingestion() {
     try {
       const updated = await requestJson<Task>(taskPath(task.id) + "/" + name, jsonBody("POST", { ...body, revision: task.revision }));
       if (name === "commit" && updated.official_id) {
-        setReceipt({ official: updated.official_id, name: taskName(updated) });
+        setReceipt({ task: updated.id, official: updated.official_id, name: taskName(updated) });
       }
       setManual(false);
       if ((name === "commit" || name === "skip") && waiting) setSelected(waiting.id);
@@ -241,7 +241,7 @@ export function Ingestion() {
         setSelected(item.id); setManual(false); update();
       }} error={setError} busy={busy} />}
     </header>
-    {receipt && <ReviewReceipt key={receipt.official} {...receipt} />}
+    {receipt && <ReviewReceipt key={receipt.task} official={receipt.official} name={receipt.name} />}
     <Feedback error={error || loadError || detailError || undefined} />
     {!list && !loadError && <p role="status">正在读取采集队列…</p>}
     {list && list.items.length > 0 && <div className="ingest-queue" aria-label="待核对队列">

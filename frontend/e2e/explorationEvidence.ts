@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,6 +8,7 @@ export const sampleText = "周谨宁，1971年8月生，栖云洛汀人。\n\n" 
   "2011年至2013年任洛汀市委办综合科科长；2013年5月至2016年9月任洛汀市委办副主任；" +
   "2016年9月至2020年4月任白沙县委书记；2020年4月至今任临浦市政府常务副市长。\n" +
   "2009年1月至2010年12月任洛汀档案局档案员。";
+export const followupText = "周谨宁，1998年1月至1999年12月任栖云省地方志馆档案员。";
 
 export async function screenshot(page: Page, name: string) {
   const output = process.env.APP_E2E_VISUAL_DIR;
@@ -55,13 +57,16 @@ export function inspectBackup(file: string) {
     const tables = [
       "officials", "tenures", "tenure_groups", "org_nodes", "org_aliases",
       "official_research", "research_notes", "manual_relations", "source_documents",
-      "ingestion_tasks", "relation_edges", "schema_migrations", "settings",
+      "ingestion_tasks", "relation_edges", "schema_migrations", "settings", "admin", "ingestion_limits", "relation_clock",
     ];
     expect(database.prepare("PRAGMA integrity_check").get()).toMatchObject({ integrity_check: "ok" });
     expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-    return Object.fromEntries(tables.map((table) => [
-      table, database.prepare(`SELECT * FROM ${table}`).all().map((row) => JSON.stringify(row)).sort(),
-    ]));
+    expect(database.prepare("SELECT count(*) AS count FROM sessions").get()).toMatchObject({ count: 0 });
+    return Object.fromEntries(tables.map((table) => {
+      const rows = database.prepare(`SELECT * FROM ${table}`).all().map((row) => JSON.stringify(row)).sort();
+      const digest = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+      return [table, { count: rows.length, digest }];
+    }));
   } finally {
     database.close();
   }

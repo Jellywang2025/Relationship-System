@@ -69,7 +69,7 @@ function SnapshotRows({ person, range, selected, disabled, toggle }: {
         {(row.start_precision === "year" || row.end_precision === "year") && " · 年份精度"}</small>
     </div></td>
     {index === 0 && <td rowSpan={rows} className="snapshot-duration">
-      <p className="numeric">切片内任职 {person.overlap_months} 个月</p>
+      <p className="numeric">切片内全部任职 {person.overlap_months} 个月</p>
       <details><summary>加入专题</summary>
         {action.message}
         <RecordForm className="topic-form" button="加入专题" busy={action.busy} submit={(data, form) => void action.run(async () => {
@@ -114,7 +114,7 @@ export function Timeline() {
         <label className="check-row"><input name="descendants" type="checkbox" />包含下辖机构</label>
         <label>起始年月<input type="month" name="start" required min="1000-01" max="9999-12" /></label>
         <label>结束年月<input type="month" name="end" required min="1000-01" max="9999-12" /></label>
-        <label>最低在岗职级<select value={minRank} onChange={(event) => {
+        <label>至少一段任职达到<select value={minRank} onChange={(event) => {
           setMinRank(Number(event.target.value)); setSelected([]);
         }}><option value={0}>不限</option>{ranks.slice(1).map((rank, index) =>
           <option value={index + 1} key={rank}>{rank}及以上</option>)}</select></label>

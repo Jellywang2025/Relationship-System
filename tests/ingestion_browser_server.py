@@ -68,6 +68,19 @@ def exploration_variant(text: str) -> str:
 
 EXPLORATION_TEXT = exploration_variant(TEXT)
 EXPLORATION_RESPONSE = json.loads(exploration_variant(json.dumps(RESPONSE, ensure_ascii=False)))
+SECOND_TEXT = "周谨宁，1998年1月至1999年12月任栖云省地方志馆档案员。"
+SECOND_RESPONSE = {
+    "official": {"name": "周谨宁", "name_quote": "周谨宁"},
+    "tenures": [
+        {
+            "raw_org_name": "栖云省地方志馆",
+            "title": "档案员",
+            "start_text": "1998年1月",
+            "end_text": "1999年12月",
+            "source_quote": "1998年1月至1999年12月任栖云省地方志馆档案员",
+        }
+    ],
+}
 
 
 def offline_send(_transport, request: httpx.Request) -> httpx.Response:
@@ -78,6 +91,8 @@ def offline_send(_transport, request: httpx.Request) -> httpx.Response:
         draft = RESPONSE
     elif raw == EXPLORATION_TEXT:
         draft = EXPLORATION_RESPONSE
+    elif raw == SECOND_TEXT:
+        draft = SECOND_RESPONSE
     elif raw == "陆绮湉。":
         draft = {"official": {"name": "陆绮湉", "name_quote": "陆绮湉"}, "tenures": []}
     else:

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { downloadBackup, inspectBackup, noOverflow, restoreBackup, sampleText, screenshot, tap } from "./explorationEvidence";
+import { downloadBackup, followupText, inspectBackup, noOverflow, restoreBackup, sampleText, screenshot, tap } from "./explorationEvidence";
 
 test.use({ viewport: { width: 1280, height: 1024 }, deviceScaleFactor: 2, actionTimeout: 8500 });
 
@@ -39,6 +39,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   test.setTimeout(150_000);
   await page.goto("/");
   await signIn(page);
+  await read(page, "relations/summary");
   await page.goto("/settings/backup");
   const empty = await downloadBackup(page, info, "initial");
   const province = await create(page, "orgs", { name: "栖云省", node_type: "region", region_level: "province" });
@@ -101,6 +102,9 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await expect(page.getByRole("heading", { name: "双人并排履历泳道时间轴" })).toBeVisible({ timeout: 3000 });
   await expect(page.getByText("间隔 11 个月", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByRole("region", { name: "双人履历比较" }).getByText(/重合 39 个月/).first()).toBeVisible();
+  const transfer = page.getByRole("region", { name: "双人履历比较" }).getByRole("list", { name: "异地跟随调动" });
+  await expect.soft(transfer.getByText("林向衡先调任", { exact: true })).toBeVisible({ timeout: 1600 });
+  await expect.soft(transfer.getByText("洛汀市委 → 临浦市委常委会", { exact: true })).toBeVisible({ timeout: 1600 });
   const related = page.getByRole("region", { name: "关联人物" });
   await related.getByRole("link", { name: /沈怀舟/ }).click();
   await expect(page.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toBeVisible();
@@ -190,6 +194,12 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await page.getByRole("button", { name: "查询任职" }).click();
   await expect(page.getByRole("heading", { name: "3 位任职人员" })).toBeVisible();
   await expect(page.getByText(/2015.01–2017.06 · 30个月/)).toBeVisible();
+  const minimumRank = page.getByRole("combobox", { name: /最低在岗职级|至少一段任职达到/ });
+  await minimumRank.selectOption("7");
+  await expect(page.getByRole("heading", { name: "1 位任职人员" })).toBeVisible();
+  await expect.soft(page.getByRole("combobox", { name: "至少一段任职达到", exact: true })).toBeVisible({ timeout: 1600 });
+  await expect.soft(page.getByText(/切片内全部任职 36 个月/)).toBeVisible({ timeout: 1600 });
+  await minimumRank.selectOption("0");
   await page.getByRole("combobox", { name: "起点人物", exact: true }).selectOption(a);
   await page.getByRole("combobox", { name: "终点人物", exact: true }).selectOption(c);
   await page.getByRole("button", { name: "查找最短路径" }).click();
@@ -218,6 +228,9 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await phone.goto(new URL("/", page.url()).href);
     await signIn(phone);
     await noOverflow(phone);
+    const compareShortcut = phone.getByRole("region", { name: "高分强关联线索" }).getByRole("link", { name: "时间轴核验" }).first();
+    await expect(compareShortcut).toBeVisible();
+    expect.soft((await compareShortcut.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     const searchStart = performance.now();
     await phone.getByLabel("全局搜索").fill("周谨宁");
     await tap(phone.getByRole("region", { name: "全局搜索结果" }).getByRole("link", { name: "周谨宁" }));
@@ -267,6 +280,18 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     const receipt = page.getByRole("complementary", { name: "入库回执" });
     await expect(receipt.getByText("周谨宁已入库")).toBeVisible();
     await expect(receipt.getByText(/当前强关联线索 [1-9][0-9]* 条/)).toBeVisible();
+    const count = Number(await receipt.locator("strong").textContent());
+    const chronicle = await create(page, "orgs", { name: "栖云省地方志馆", node_type: "org", parent_id: province, region_id: province });
+    const colleague = await create(page, "officials", { name: "方景舟", current_title: "栖云省地方志馆馆员" });
+    await tenure(colleague, chronicle, "馆员", 199801, 199912, 3, "staff");
+    await page.getByRole("button", { name: "直接粘贴文本 / 上传文件" }).click();
+    await page.getByLabel("公开履历原文").fill(followupText);
+    await page.getByRole("button", { name: "加入采集队列" }).click();
+    await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对" })).toHaveAttribute("aria-pressed", "true", { timeout: 12000 });
+    await page.getByRole("radio", { name: /合并至 周谨宁/ }).check();
+    await page.getByRole("button", { name: "确认入库", exact: true }).click();
+    await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对" })).toHaveCount(0);
+    await expect.soft(receipt.locator("strong")).toHaveText(String(count + 1), { timeout: 1600 });
     await receipt.getByRole("link", { name: "查看档案与证据" }).click();
     await expect(page.getByRole("heading", { name: "周谨宁", level: 1 })).toBeVisible();
     await related.getByRole("link", { name: /沈怀舟/ }).click();
@@ -291,7 +316,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await page.goto("/settings/backup");
     const saved = await downloadBackup(page, info, "exploration");
     const full = inspectBackup(saved);
-    for (const [table, rows] of Object.entries(full)) expect(rows.length, table).toBeGreaterThan(0);
+    for (const [table, rows] of Object.entries(full)) expect(rows.count, table).toBeGreaterThan(0);
     await restoreBackup(page, empty);
     await expect.poll(async () => (await phone.request.get("/api/auth/me")).status()).toBe(401);
     await signIn(page);

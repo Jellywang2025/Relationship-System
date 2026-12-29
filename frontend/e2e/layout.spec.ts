@@ -171,7 +171,7 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
     const phone = await mobile.newPage();
     await phone.goto(profile);
     await signIn(phone);
-    await expect(phone.getByRole("heading", { name: "示例员甲" })).toBeVisible();
+    await expect(phone.getByRole("heading", { name: "示例员甲", level: 1 })).toBeVisible();
     const menu = phone.getByRole("button", { name: "菜单" });
     await expect(menu).toBeVisible();
     await menu.tap();

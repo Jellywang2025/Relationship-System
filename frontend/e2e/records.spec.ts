@@ -24,7 +24,7 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   await page.getByRole("button", { name: "新建档案" }).click();
   await page.getByLabel("姓名", { exact: true }).fill("演练人物甲");
   await page.getByRole("button", { name: "创建档案" }).click();
-  await expect(page.getByRole("heading", { name: "演练人物甲" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "演练人物甲", level: 1 })).toBeVisible();
   await page.getByText("新增履历", { exact: true }).click();
   await page.getByLabel("职务或学习内容").fill("合成档案员");
   await page.getByLabel("标准机构").selectOption({ label: "浏览器合成档案馆" });
@@ -54,7 +54,7 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     const phone = await mobile.newPage();
     await phone.goto(profile);
     await signIn(phone);
-    await expect(phone.getByRole("heading", { name: "演练人物甲" })).toBeVisible();
+    await expect(phone.getByRole("heading", { name: "演练人物甲", level: 1 })).toBeVisible();
     await phone.getByLabel("记一笔", { exact: true }).fill("移动端合成研判证据");
     await phone.getByRole("button", { name: "保存笔记" }).click();
     await expect(phone.getByText("已记一笔")).toBeVisible();
@@ -71,7 +71,7 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await page.getByLabel("起始年月").fill("2015-01");
     await page.getByLabel("结束年月").fill("2018-12");
     await page.getByRole("button", { name: "查询任职" }).click();
-    await expect(page.getByText("切片内任职 39 个月")).toBeVisible();
+    await expect(page.getByText("切片内全部任职 39 个月")).toBeVisible();
     await page.locator("summary").filter({ hasText: /^加入专题$/ }).click();
     await page.getByRole("textbox", { name: "专题名称", exact: true }).fill("\ufeff 合成、核验专题\n\t现场 ");
     await page.getByRole("button", { name: "加入专题", exact: true }).click();

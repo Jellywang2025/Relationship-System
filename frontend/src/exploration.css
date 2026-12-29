@@ -94,6 +94,9 @@
 .swim-track.focus .swim-job { color: white; background: var(--brand); border-color: var(--brand); }
 .swim-undated { position: absolute; top: 17px; left: 6px; }
 .swim-marks { gap: 6px; }
+.transfer-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.transfer-events li { border-left: 3px solid var(--danger); padding: 5px 8px; background: #fff7f7; }
+.transfer-events p { display: flex; flex-wrap: wrap; column-gap: 8px; overflow-wrap: anywhere; }
 .comparison-evidence {
   display: grid; gap: 12px; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start;
 }
@@ -215,6 +218,7 @@
   .range-controls input[type="range"] { min-height: 44px; }
   .overview .search-toolbar > a.button { grid-column: 1 / -1; }
   .overview .text-action { min-height: 44px; }
+  .overview .activity-list li .text-action { min-width: 44px; min-height: 44px; }
   .path-filters, .path-results { padding: 12px; }
   .path-form .path-swap { align-self: end; }
   .path-chain { display: flex; flex-direction: column; align-items: stretch; text-align: center; }

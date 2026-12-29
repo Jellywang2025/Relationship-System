@@ -1,7 +1,26 @@
 import { CalendarRange } from "lucide-react";
 import type { CSSProperties } from "react";
-import { dateLabel, ranks, type Org, type Profile } from "./recordUi";
+import { dateLabel, ranks, type Org, type Profile, type Tenure } from "./recordUi";
 import { evidenceRange, monthIndex, type Evidence } from "./relationship";
+
+function institution(term: Tenure | undefined, orgNames: Map<string, string>) {
+  return term && ((term.org_node_id && orgNames.get(term.org_node_id)) || term.raw_org_name);
+}
+
+function transferPosts(profiles: Profile[], row: Evidence, orgNames: Map<string, string>) {
+  return [row.leader_id, row.follower_id].flatMap((id) => {
+    const person = profiles.find((profile) => profile.id === id);
+    if (!person) return [];
+    const previous = person.tenures.find((term) => row.prior_tenure_ids?.includes(term.id));
+    const next = person.tenures.find((term) => term.id === row.official_a_tenure_id || term.id === row.official_b_tenure_id);
+    return [{
+      name: person.name,
+      origin: institution(previous, orgNames),
+      destination: institution(next, orgNames) || row.region_name || row.org_name,
+      leading: id === row.leader_id,
+    }];
+  });
+}
 
 function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMonth: number) {
   return profile.tenures.flatMap((term) => {
@@ -14,7 +33,7 @@ function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMo
       start: monthIndex(start),
       end: monthIndex(end),
       title: term.title,
-      org: (term.org_node_id && orgNames.get(term.org_node_id)) || term.raw_org_name,
+      org: institution(term, orgNames),
       rank: ranks[group?.max_rank_level ?? term.rank_level],
       dates: dateLabel(start, term.start_precision) + "–" + (term.is_current ? "至今" : dateLabel(end, term.end_precision)),
     }];
@@ -23,7 +42,7 @@ function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMo
 
 export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile; evidence: Evidence[]; orgs: Org[] }) {
   const today = new Date();
-  const currentMonth = today.getFullYear() * 100 + today.getMonth() + 1;
+  const currentMonth = today.getUTCFullYear() * 100 + today.getUTCMonth() + 1;
   const orgNames = new Map(orgs.map((org) => [org.id, org.name]));
   const lanes = [a, b].map((person) => ({ person, terms: plottedTerms(person, orgNames, currentMonth) }));
   const windows = new Map<string, { row: Evidence; start: number; end: number }>();
@@ -96,6 +115,16 @@ export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile;
         <span className="numeric">{evidenceRange(row)}</span> · {row.overlap_months !== null
           ? "重合 " + row.overlap_months + " 个月" : "间隔 " + row.follow_lag_months + " 个月"}
       </span>)}</div>
+      {bands.some(({ row }) => row.mode === "transfer") && <ul className="transfer-events" aria-label="异地跟随调动">
+        {bands.filter(({ row }) => row.mode === "transfer").map(({ row }, index) =>
+          <li key={index}>
+            <strong className="numeric">{evidenceRange(row)} · 间隔 {row.follow_lag_months} 个月</strong>
+            {transferPosts([a, b], row, orgNames).map(({ name, leading, origin, destination }, side) => <p key={side}>
+              <strong>{name}{leading ? "先调任" : "随后调入"}</strong>
+              <span>{origin && destination ? origin + " → " + destination : destination ?? "任职地待核实"}</span>
+            </p>)}
+          </li>)}
+      </ul>}
     </>}
   </section>;
 }
