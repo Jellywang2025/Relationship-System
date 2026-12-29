@@ -1,0 +1,221 @@
+import { BookOpen, Cable, RotateCcw, Save, Waypoints } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
+import { explain, jsonBody, requestJson } from "./api";
+import { Feedback, PageTitle } from "./Workspace";
+
+type SecretName = "llm_api_key" | "proxy_username" | "proxy_password";
+
+interface SettingsData {
+  llm_base_url: string;
+  llm_model: string;
+  llm_timeout_seconds: number;
+  llm_api_key: string | null;
+  proxy_enabled: boolean;
+  proxy_url: string;
+  proxy_username: string | null;
+  proxy_password: string | null;
+  extraction_prompt: string;
+  rank_reference: string;
+}
+
+interface Probe {
+  ok: boolean;
+  latency_ms: number;
+  detail: string;
+}
+
+type Field = Exclude<keyof SettingsData, SecretName>;
+
+export function Settings() {
+  const [saved, setSaved] = useState<SettingsData | null>(null);
+  const [draft, setDraft] = useState<Partial<SettingsData>>({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+
+  async function load() {
+    setError("");
+    setBusy("load");
+    try {
+      setSaved(await requestJson<SettingsData>("/api/settings"));
+    } catch (cause) {
+      setError(explain(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  useEffect(() => { void load(); }, []);
+
+  if (!saved) {
+    return (
+      <>
+        <PageTitle title="模型与采集" description="配置履历抽取服务及维基百科连接。" />
+        <Feedback error={error} />
+        {error ? <button className="button secondary" onClick={load}>重新加载</button>
+          : <p role="status">正在读取设置…</p>}
+      </>
+    );
+  }
+
+  const current = saved;
+  const changed = Object.keys(draft).length > 0;
+
+  function update<K extends keyof SettingsData>(key: K, value: SettingsData[K]) {
+    setDraft((previous) => {
+      const next = { ...previous };
+      if (current[key] === value) delete next[key];
+      else next[key] = value;
+      return next;
+    });
+    setStatus("");
+    setError("");
+  }
+
+  function value<K extends Field>(key: K): SettingsData[K] {
+    return draft[key] ?? current[key];
+  }
+
+  function secret(name: SecretName, label: string) {
+    const configured = current[name] !== null;
+    const removing = draft[name] === null;
+    return (
+      <div className="secret-field">
+        <label htmlFor={name}>{label}</label>
+        <div className="secret-row">
+          <input id={name} type="password" autoComplete="off" maxLength={1024} value={draft[name] ?? ""}
+            placeholder={removing ? "保存后清除" : configured ? "已保存" : "未配置"}
+            onChange={(event) => {
+              if (event.target.value) update(name, event.target.value);
+              else setDraft((previous) => {
+                const next = { ...previous };
+                delete next[name];
+                return next;
+              });
+            }} />
+          {(configured || removing || draft[name]) && (
+            <button className="button subtle" type="button"
+              onClick={() => removing ? update(name, current[name]) : update(name, null)}>
+              {removing ? "撤销" : "清除"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  async function operate(action: string) {
+    setBusy(action);
+    setError("");
+    setStatus("");
+    try {
+      if (action === "save" || action === "reset-defaults") {
+        const options = action === "save" ? jsonBody("PATCH", draft) : { method: "POST" };
+        const path = action === "save" ? "/api/settings" : "/api/settings/reset-defaults";
+        setSaved(await requestJson<SettingsData>(path, options));
+        setDraft({});
+        setStatus(action === "save" ? "设置已保存" : "已恢复默认抽取指令和定级参考");
+      } else {
+        const result = await requestJson<Probe>(`/api/settings/${action}`, { method: "POST" });
+        const message = `${result.detail}（${result.latency_ms} 毫秒）`;
+        if (result.ok) setStatus(message);
+        else setError(message);
+      }
+    } catch (cause) {
+      setError(explain(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changed) void operate("save");
+  }
+
+  return (
+    <>
+      <PageTitle title="模型与采集" description="配置履历抽取服务及维基百科连接。" />
+      <form onSubmit={submit} className="stack">
+        <div className="save-bar">
+          <div className="save-message">
+            <Feedback error={error} status={status} />
+            {changed && !error && !status && <p className="muted">有未保存的更改</p>}
+          </div>
+          <button className="button primary" type="submit" disabled={!changed || Boolean(busy)}>
+            <Save size={17} aria-hidden="true" /> {busy === "save" ? "正在保存…" : "保存设置"}
+          </button>
+        </div>
+        <fieldset disabled={Boolean(busy)} className="panel">
+          <legend><span><Cable size={19} aria-hidden="true" /> 模型接口</span></legend>
+          <p className="muted section-intro">使用兼容 OpenAI 的 HTTPS 接口抽取公开履历。</p>
+          <div className="form-grid">
+            <label className="whole">API Base URL
+              <input type="url" value={value("llm_base_url")} placeholder="https://api.example.com/v1"
+                maxLength={1024} onChange={(event) => update("llm_base_url", event.target.value)} />
+            </label>
+            <label>模型名称
+              <input value={value("llm_model")} maxLength={1024}
+                onChange={(event) => update("llm_model", event.target.value)} />
+            </label>
+            <label>超时（秒）
+              <input type="number" min={1} max={120} required value={value("llm_timeout_seconds")}
+                onChange={(event) => update("llm_timeout_seconds", event.target.valueAsNumber)} />
+            </label>
+            <div className="whole">{secret("llm_api_key", "API Key")}</div>
+          </div>
+          <div className="panel-actions">
+            <button type="button" className="button secondary" disabled={changed}
+              onClick={() => void operate("test-llm")}>
+              {busy === "test-llm" ? "正在测试…" : "测试模型连通性"}
+            </button>
+          </div>
+        </fieldset>
+        <fieldset disabled={Boolean(busy)} className="panel">
+          <legend><span><Waypoints size={19} aria-hidden="true" /> 维基百科代理</span></legend>
+          <label className="check-row">
+            <input type="checkbox" checked={value("proxy_enabled")}
+              onChange={(event) => update("proxy_enabled", event.target.checked)} />
+            启用维基百科代理
+          </label>
+          <p className="muted section-intro">支持 HTTP 与 SOCKS5。启用后，维基百科采集和连接测试使用此代理。</p>
+          {value("proxy_enabled") && (
+            <div className="form-grid">
+              <label className="whole">代理地址
+                <input type="url" placeholder="socks5://proxy.example.com:1080" value={value("proxy_url")}
+                  required maxLength={1024} onChange={(event) => update("proxy_url", event.target.value)} />
+              </label>
+              {secret("proxy_username", "代理账号")}
+              {secret("proxy_password", "代理密码")}
+            </div>
+          )}
+          <div className="panel-actions">
+            <button className="button secondary" type="button" disabled={changed}
+              onClick={() => void operate("test-wikipedia")}>
+              {busy === "test-wikipedia" ? "正在测试…" : "测试维基百科连通性"}
+            </button>
+          </div>
+        </fieldset>
+        <fieldset disabled={Boolean(busy)} className="panel">
+          <legend><span><BookOpen size={19} aria-hidden="true" /> 抽取指令与定级参考</span></legend>
+          <div className="form-grid">
+            <label className="whole">抽取指令
+              <textarea rows={5} maxLength={64000} required value={value("extraction_prompt")}
+                onChange={(event) => update("extraction_prompt", event.target.value)} />
+            </label>
+            <label className="whole">行政级别参考
+              <textarea rows={3} maxLength={64000} value={value("rank_reference")}
+                onChange={(event) => update("rank_reference", event.target.value)} />
+            </label>
+          </div>
+          <div className="panel-actions">
+            <button className="button subtle" type="button" disabled={changed}
+              onClick={() => void operate("reset-defaults")}>
+              <RotateCcw size={17} aria-hidden="true" /> 恢复默认
+            </button>
+          </div>
+        </fieldset>
+      </form>
+    </>
+  );
+}
