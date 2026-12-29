@@ -16,8 +16,9 @@ from backend.ingestion_extract import (
     Extraction,
     activity_fragments,
     activity_spans,
-    covers_dates,
+    appointment_mentions,
     date_value,
+    dates_at_appointment,
     evidence_issues,
     extract,
     normalize_extraction,
@@ -34,6 +35,7 @@ from backend.settings import RuntimeSettings
 
 GOLD_FILE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "ingestion_gold.json"
 SYNTHETIC_ENDPOINT = "https://model.example.test/v1"
+REDACTED = "〔未定位到原文〕"
 
 
 class MeteredPace(Pace):
@@ -57,6 +59,7 @@ class Score:
     mispaired: int = 0
     extra: int = 0
     missing: int = 0
+    unverifiable: int = 0
     activities: list[dict] = field(default_factory=list)
 
     def report(self) -> dict:
@@ -84,35 +87,31 @@ def locate_activity(
     """从原文定位机构、岗位和日期语境。引文优先，日期只用于区分同名活动。"""
     quotes = [match.span() for match in re.finditer(re.escape(quote), source)] if quote else []
     candidates = []
-    role = title_pattern(title)
-    unit = re.compile(re.escape(org))
     start_ym, end_ym, current = date_value(start), date_value(end), end in OPEN_END
     for offset, fragment in activity_spans(source):
-        units = list(unit.finditer(fragment))
-        if not units:
-            continue
-        for position in role.finditer(fragment):
-
-            def distance(match: re.Match[str]) -> tuple[bool, int]:
-                return match.start() > position.start(), abs(match.end() - position.start())
-
-            institution = min(
-                units,
-                key=distance,
-            )
+        for mention in appointment_mentions(fragment, org, title):
             activity = Activity(
-                (offset + institution.start(), offset + institution.end()),
-                (offset + position.start(), offset + position.end()),
+                (offset + mention.org[0], offset + mention.org[1]),
+                (offset + mention.role[0], offset + mention.role[1]),
             )
             begin, finish = activity.extent()
             cited = any(left <= begin and finish <= right for left, right in quotes)
-            dated = covers_dates(fragment, None, title, start_ym, end_ym, current)
-            candidates.append(((not cited, not dated, *distance(institution), begin), activity))
+            dated = dates_at_appointment(mention, start_ym, end_ym, current)
+            starts_here = dates_at_appointment(mention, start_ym, None, False)
+            ends_here = dates_at_appointment(mention, None, end_ym, current)
+            candidates.append(
+                ((not cited, not dated, not starts_here, not ends_here, begin), activity)
+            )
     return min(candidates, key=lambda candidate: candidate[0])[1] if candidates else None
 
 
 def measure(
-    case: dict, observed: Extraction | None, accepted: Extraction | None, reference: str
+    case: dict,
+    observed: Extraction | None,
+    accepted: Extraction | None,
+    reference: str,
+    *,
+    legacy_redacted: bool = False,
 ) -> Score:
     """评分以独立人工标注为准。未通过闸门、漏抽或拒收都保留在原分母。"""
     observed = normalize_extraction(observed) if observed else None
@@ -131,6 +130,19 @@ def measure(
     consumed: list[Activity] = []
     matched = set()
     for index, row in enumerate(observed.tenures if observed else []):
+        if legacy_redacted and REDACTED in (
+            row.raw_org_name,
+            row.title,
+            row.start_text,
+            row.end_text,
+            row.action,
+            row.source_quote,
+        ):
+            score.activities.append(
+                {"prediction": index, "expected": None, "status": "unverifiable"}
+            )
+            score.unverifiable += 1
+            continue
         activity = locate_activity(
             source, row.raw_org_name, row.title, row.start_text, row.end_text, row.source_quote
         )
@@ -146,6 +158,17 @@ def measure(
         }
         score.activities.append(detail)
         if activity is None:
+            wrong_org = row.raw_org_name in source and any(
+                anchor and max(match.start(), anchor.title[0]) < min(match.end(), anchor.title[1])
+                for match in title_pattern(row.title).finditer(source)
+                for anchor in anchors
+            )
+            if wrong_org:
+                detail.update(status="mispaired", evidence_error=True)
+                issues.append("org_role_pair")
+                score.mispaired += 1
+                score.evidence_mismatches += 1
+                continue
             detail["status"] = "hallucinated"
             score.unsupported += 1
             continue
@@ -299,7 +322,7 @@ def safe_prediction(draft: Extraction | None, source: str) -> dict | None:
                 and key not in {"status", "record_kind", "role_type"}
                 and value not in source
             ):
-                record[key] = "〔未定位到原文〕"
+                record[key] = REDACTED
     return data
 
 
@@ -372,7 +395,12 @@ def safe_error(error: str | None) -> str | None:
 
 
 def phase_state(
-    draft: Extraction | None, accepted: Extraction | None, *, executed: bool, service_error: bool
+    draft: Extraction | None,
+    accepted: Extraction | None,
+    *,
+    executed: bool,
+    service_error: bool,
+    unverifiable: bool,
 ) -> str:
     if not executed:
         return "not_run"
@@ -382,6 +410,8 @@ def phase_state(
         return "invalid_schema"
     if not draft.tenures:
         return "empty"
+    if unverifiable:
+        return "redacted_unverifiable"
     return "accepted" if accepted is not None else "rejected"
 
 
@@ -406,23 +436,56 @@ def score_predictions(
         correction_requests += corrections
         error = safe_error(stored.get("error")) if stored else "未执行"
         service_error = stored.get("service_error", bool(error and error.startswith("模型")))
-        first = Extraction.model_validate(stored["first"]) if stored.get("first") else None
-        final = Extraction.model_validate(stored["final"]) if stored.get("final") else None
+        raw_first = Extraction.model_validate(stored["first"]) if stored.get("first") else None
+        raw_final = Extraction.model_validate(stored["final"]) if stored.get("final") else None
+        first = (
+            Extraction.model_validate(stored["first_normalized"])
+            if stored.get("first_normalized")
+            else raw_first
+        )
+        final = (
+            Extraction.model_validate(stored["final_normalized"])
+            if stored.get("final_normalized")
+            else raw_final
+        )
         first_gated = first_accepted(first, case["source"])
         accepted = (
             first_accepted(final, case["source"])
             if stored.get("accepted") or (mode == "replay" and not service_error)
             else None
         )
+        first_score = measure(
+            case,
+            first,
+            first_gated,
+            settings.rank_reference,
+            legacy_redacted=mode == "replay" and "first_normalized" not in stored,
+        )
+        final_score = measure(
+            case,
+            final,
+            accepted,
+            settings.rank_reference,
+            legacy_redacted=mode == "replay" and "final_normalized" not in stored,
+        )
         if stored:
-            safe_predictions[case["id"]] = {
+            snapshot = {
                 "requests": count,
                 "error": error,
-                "first": safe_prediction(first, case["source"]),
-                "final": safe_prediction(final, case["source"]),
+                "first": safe_prediction(raw_first, case["source"]),
+                "final": safe_prediction(raw_final, case["source"]),
                 "accepted": stored.get("accepted", False),
                 "service_error": service_error,
             }
+            for phase, draft, score in (
+                ("first", first, first_score),
+                ("final", final, final_score),
+            ):
+                if draft is not None and not score.unverifiable:
+                    snapshot[f"{phase}_normalized"] = safe_prediction(
+                        normalize_extraction(draft), case["source"]
+                    )
+            safe_predictions[case["id"]] = snapshot
         samples.append(
             {
                 "id": case["id"],
@@ -435,9 +498,14 @@ def score_predictions(
                     first_gated,
                     executed=bool(stored),
                     service_error=service_error and count <= 1,
+                    unverifiable=bool(first_score.unverifiable),
                 ),
                 "final_state": phase_state(
-                    final, accepted, executed=bool(stored), service_error=service_error
+                    final,
+                    accepted,
+                    executed=bool(stored),
+                    service_error=service_error,
+                    unverifiable=bool(final_score.unverifiable),
                 ),
                 "denominators": {
                     "schema": 1,
@@ -446,8 +514,8 @@ def score_predictions(
                     "groups": sum(row["kind"] == "employment" for row in case["rows"]),
                     "ranks": sum(row["kind"] == "employment" for row in case["rows"]),
                 },
-                "first": measure(case, first, first_gated, settings.rank_reference).report(),
-                "final": measure(case, final, accepted, settings.rank_reference).report(),
+                "first": first_score.report(),
+                "final": final_score.report(),
             }
         )
 
@@ -486,6 +554,7 @@ def score_predictions(
             "mispaired": numerator["mispaired"],
             "extra": numerator["extra"],
             "missing": numerator["missing"],
+            "unverifiable": numerator["unverifiable"],
             "groups": ratio("groups", employments),
             "ranks": ratio("ranks", employments),
         }
@@ -498,6 +567,7 @@ def score_predictions(
         and final["unsupported_rows"] == 0
         and final["evidence_mismatches"] == 0
         and final["duplicates"] == 0
+        and final["unverifiable"] == 0
     )
     derived = (final["groups"]["rate"] or 0) >= 0.9 and (final["ranks"]["rate"] or 0) >= 0.9
     fully_passed = passed and derived and not stop_reason

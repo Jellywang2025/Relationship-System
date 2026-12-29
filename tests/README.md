@@ -20,7 +20,7 @@ Spec 写定验收条件和关键用例。Antigravity 父会话通过 [Orca 编�
 
 指定非 DeepSeek 模型获批后，按该次评测设置 `INGESTION_EVAL_BASE_URL`、`INGESTION_EVAL_MODEL` 和可选的 `INGESTION_EVAL_API_KEY`，运行 `uv run --locked python -m scripts.evaluate_ingestion --mode api --confirm-approved-model --output <评测路径>`。模型只接收合成原文和模板。报告列出首轮、最多一次纠错后的各项结果、脱敏预测及请求数。服务错误后停止后续真实请求，未执行样本保留在固定分母。任何适用门槛未达标，命令退出 1。
 
-任期组与级别评分复用审核台的确定性派生。可用 `--rank-reference <核准定级表>` 提供与审核设置相同格式的参考表。JSON 格式按标准机构名和完整职务名索引 0–11 档整数，例如 `{"合成机构":{"合成职务":4}}`。默认参考缺少足够事实时标 0，仍按冻结金标计分。定级表由已核对的机构及职务资料编制。离线复算使用 `--mode replay --predictions <已有评测报告> --output <新报告>`，回放和复算均标记正式 AC-11 为 `not-run`。
+任期组与级别评分复用审核台的确定性派生。可用 `--rank-reference <核准定级表>` 提供与审核设置相同格式的参考表。JSON 格式按标准机构名和完整职务名索引 0–11 档整数，例如 `{"合成机构":{"合成职务":4}}`。默认参考缺少足够事实时标 0，仍按冻结金标计分。定级表由已核对的机构及职务资料编制。离线复算使用 `--mode replay --predictions <已有评测报告> --output <新报告>`。新报告另存脱敏的规范化字段，支持再次回放。旧报告中已遮盖且无法恢复的活动标为 `unverifiable`，保留分母和原接收状态。回放和复算均标记正式 AC-11 为 `not-run`。
 
 评测自动叠加与黄金集同目录的 `ingestion_organizations.json`，缺少目录时沿用原参考配置。目录只存 `organizations` 下的 `name`、`aliases`、`admin_level`、`node_type` 和 `scope`。显式参考可在 `ranks` 提供定级矩阵，在 `organizations` 提供机构。机构名和别名冲突时显式参考优先。评测只按预测机构名查目录，审核继续使用人工选定的标准机构。评测目录只在本地参与派生。
 

@@ -302,29 +302,53 @@ def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
         offset = position_in_class(DEFAULT_POLICY["positions"][category], title)
         if offset is not None:
             return max(0, confirmed - offset)
-        if inner_rank := confirmed_inner_rank(title, confirmed):
-            return inner_rank
         # 确证层级和常规设置冲突时，不沿用其内设岗位的通用建议。
         if confirmed != default_level:
-            return 0
+            return confirmed_inner_rank(title, confirmed)
 
+    inner_rank = confirmed_inner_rank(title, confirmed) if confirmed else 0
     levels = reference.get("scope_levels")
     categories = reference.get("positions")
     if not isinstance(levels, dict) or not isinstance(categories, dict):
-        return 0
+        return inner_rank
     scope_levels = levels.get(scope)
     positions = categories.get(category)
     if not isinstance(scope_levels, dict) or not isinstance(positions, dict):
-        return 0
+        return inner_rank
     level = rank_value(scope_levels.get(group))
     if not level:
-        return 0
+        return inner_rank
     offset = position_in_class(positions, title)
     if offset is not None:
         return max(0, level - offset)
     other = positions.get("other")
     roles = other.get(scope) if isinstance(other, dict) else None
-    return (rank_value(roles.get(title)) or 0) if isinstance(roles, dict) else 0
+    configured = rank_value(roles.get(title)) if isinstance(roles, dict) else None
+    return inner_rank if configured is None else configured
+
+
+def rank_quote(row: dict) -> str | None:
+    """同名岗位重复出现时，独立职级证据须属于预测日期上下文。"""
+    # 抽取流程依赖设置中的定级配置，运行时复用同一套证据规则。
+    from backend.ingestion_extract import activity_spans, appointment_mentions, dates_at_appointment
+
+    quote = row.get("source_quote") or ""
+    org, title = row.get("raw_org_name"), row["title"]
+    mentions = [
+        mention
+        for _, fragment in activity_spans(quote)
+        for mention in appointment_mentions(fragment, org, title)
+    ]
+    if len(mentions) <= 1:
+        return quote
+    candidates = [
+        mention.text
+        for mention in mentions
+        if dates_at_appointment(
+            mention, row.get("start_ym"), row.get("end_ym"), row.get("is_current", False)
+        )
+    ]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def rank_suggestion(
@@ -338,22 +362,28 @@ def rank_suggestion(
     if row["record_kind"] != "employment":
         return 0
     title = row["title"]
-    explicit = explicit_ranks(title, row.get("source_quote") or "", row.get("raw_org_name") or "")
+    quote = rank_quote(row)
+    explicit = explicit_ranks(title, quote or "", row.get("raw_org_name") or "")
     if explicit:
         return next(iter(explicit)) if len(explicit) == 1 else 0
-    temporary = temporary_appointment(row, action)
+    temporary = temporary_appointment(
+        {**row, "source_quote": quote} if quote is not None else row, action
+    )
     if ambiguous:
         return 0 if temporary else RANK_NAMES.get(title, 0)
 
     policy = read_reference(reference)
+    ranks = policy.get("ranks")
+    ranks = ranks if isinstance(ranks, dict) else policy
     if org is None:
+        raw_roles = ranks.get(row.get("raw_org_name"))
+        if isinstance(raw_roles, dict) and (rank := rank_value(raw_roles.get(title))) is not None:
+            return rank if not temporary or TEMPORARY.search(title) else 0
         matches = reference_organizations(policy, row.get("raw_org_name") or "")
         if len(matches) > 1:
             return 0 if temporary else RANK_NAMES.get(title, 0)
         if matches:
             org = matches[0]
-    ranks = policy.get("ranks")
-    ranks = ranks if isinstance(ranks, dict) else policy
     name = org["name"] if org else row.get("raw_org_name")
     roles = ranks.get(name)
     if isinstance(roles, dict) and (rank := rank_value(roles.get(title))) is not None:

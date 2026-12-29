@@ -364,3 +364,153 @@ def test_retry_keeps_the_original_evidence_error_and_redacts_fabricated_text(mon
     assert report["samples"][0]["first"]["activities"][1]["evidence_issues"] == ["dates"]
     assert report["final"]["dates"]["correct"] == 4
     assert "合成敏感标记" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_mention_of_a_colleague_is_not_an_appointment():
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，与科室主任共同调研。"
+    case = material([fact()], source)
+    draft = Extraction.model_validate(
+        response(
+            prediction(source_quote=source),
+            prediction(title="科室主任", start_text=None, end_text=None, source_quote=source),
+        )
+    )
+    assert measure(case, draft, draft, RuntimeSettings().rank_reference).unsupported == 1
+
+
+def test_cropping_quote_cannot_turn_a_colleague_into_the_subject(monkeypatch):
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，与{ORG}科室主任共同调研。"
+    case = material([fact()], source)
+    fabricated = response(
+        prediction(
+            title="科室主任",
+            start_text=None,
+            end_text=None,
+            source_quote=f"{ORG}科室主任",
+        )
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(fabricated))
+    report = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    assert report["samples"][0]["final_state"] == "rejected"
+    assert report["final"]["hallucinated"] == 1
+
+
+def test_concurrent_role_only_inherits_the_shared_leading_dates(monkeypatch):
+    other = "霁鹭县水利局"
+    source = f"{PERSON}，2013年2月任{ORG}副局长，兼任{other}局长至2016年8月。"
+    case = material([fact(end=None, end_ym=None), fact(other, "局长", rank=3)], source)
+    first = response(
+        prediction(source_quote=source), prediction(other, "局长", source_quote=source)
+    )
+    final = response(
+        prediction(end_text=None, source_quote=source),
+        prediction(other, "局长", source_quote=source),
+    )
+    replies = iter((first, final))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(next(replies)))
+    report = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    assert report["correction_requests"] == 1
+    assert report["samples"][0]["first"]["activities"][0]["evidence_issues"] == ["dates"]
+    assert report["final"]["dates"]["correct"] == 4
+
+
+def test_explicit_end_of_concurrent_role_overrides_shared_end(monkeypatch):
+    other = "霁鹭县水利局"
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，兼任{other}局长至2018年7月。"
+    case = material([fact(), fact(other, "局长", end="2018年7月", end_ym=201807, rank=3)], source)
+    raw = response(
+        prediction(source_quote=source),
+        prediction(other, "局长", source_quote=source, end_text="2018年7月"),
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(raw))
+    report = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    assert report["correction_requests"] == 0
+    assert report["final"]["dates"]["correct"] == 4
+
+
+def test_boundary_between_org_and_job_can_cut_through_the_role_prefix():
+    case = material([fact()])
+    draft = Extraction.model_validate(response(prediction(ORG + "副", "局长")))
+    result = measure(case, draft, draft, RuntimeSettings().rank_reference)
+    assert result.unsupported == result.missing == result.split == 0
+    assert result.dates == 2
+
+
+def test_generated_report_round_trips_normalization_without_exposing_unlocated_text(monkeypatch):
+    case = material([fact()])
+    raw = response(prediction(title=ORG + " " + TITLE))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(raw))
+    original = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    replay = evaluation.score_predictions(
+        [case],
+        local_settings(),
+        "replay",
+        original["predictions"],
+        stop_reason=None,
+        requests=0,
+    )
+    assert original["final"] == replay["final"]
+    assert replay["samples"][0]["final_state"] == "accepted"
+    assert ORG + " " + TITLE not in json.dumps(replay, ensure_ascii=False)
+
+
+def test_replay_keeps_legacy_redacted_rows_visible_as_unverifiable():
+    case = material([fact()])
+    lost = response(prediction(title="〔未定位到原文〕"))
+    replay = evaluation.score_predictions(
+        [case],
+        local_settings(),
+        "replay",
+        {case["id"]: {"first": lost, "final": lost, "accepted": True, "requests": 1}},
+        stop_reason=None,
+        requests=0,
+    )
+    assert replay["samples"][0]["final_state"] == "redacted_unverifiable"
+    assert replay["predictions"][case["id"]]["accepted"] is True
+    assert replay["final"]["unverifiable"] == 1
+    assert replay["final"]["hallucinated"] == 0
+    assert replay["final"]["dates"]["total"] == 2
+
+
+def test_temporary_post_cannot_borrow_grade_of_earlier_appointment_to_same_title():
+    row = {
+        "raw_org_name": ORG,
+        "title": TITLE,
+        "record_kind": "employment",
+        "start_ym": 202005,
+        "end_ym": None,
+        "source_quote": f"2013年2月任{ORG}{TITLE}（正科级）；2020年5月挂职任{ORG}{TITLE}。",
+    }
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference, action="挂职") == 0
+
+
+def test_explicit_rank_matrix_survives_a_catalog_alias(tmp_path):
+    catalog = tmp_path / "ingestion_organizations.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "organizations": [
+                    {
+                        "name": "陨杉县档案管理局",
+                        "aliases": [ORG],
+                        "admin_level": 3,
+                        "node_type": "org",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    reference = evaluation.eval_reference(json.dumps({ORG: {TITLE: 4}}), catalog)
+    row = {"raw_org_name": ORG, "title": TITLE, "record_kind": "employment"}
+    assert rank_suggestion(row, None, reference) == 4
+    assert rank_suggestion(row, None, reference, action="借调") == 0
+
+
+def test_confirmed_institution_keeps_custom_inner_post_rank():
+    org = "泠絮省财政厅"
+    reference = json.loads(RuntimeSettings().rank_reference)
+    reference["organizations"] = [{"name": org, "admin_level": 7, "node_type": "org"}]
+    reference["positions"]["厅"]["other"]["省级"]["处长"] = 6
+    row = {"raw_org_name": org, "title": "预算处处长", "record_kind": "employment"}
+    assert rank_suggestion(row, None, json.dumps(reference)) == 6
