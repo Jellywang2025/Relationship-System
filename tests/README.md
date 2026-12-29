@@ -11,3 +11,11 @@ Spec 写定验收条件和关键用例。Antigravity 父会话通过 [Orca 编�
 ## 临时产物与复现
 
 首个切片建立统一测试入口，并把它交给本机开发、独立验收和 CI 共用。每次运行用系统临时目录中的独立路径，受限环境用统一忽略目录 `.tmp/`。成功后清理本次创建的目录，失败时返回失败码，并保留可定位的日志。将测试数据和状态文件隔离在本次运行范围内。
+
+## 采集黄金评测
+
+`uv run --locked python -m scripts.evaluate_ingestion --mode offline` 用固定合成响应走正式抽取与原文闸门。金标固定为 20 份、31 条活动、62 个日期端点，其中 27 条任职计入归并与定级分母。未知端点和明确至今分别计分，拒收或漏抽保留在原分母。CI 在 pytest 中回放成功及拒收。真实模型质量与人工抽检单列。
+
+指定非 DeepSeek 模型获批后，按该次评测设置 `INGESTION_EVAL_BASE_URL`、`INGESTION_EVAL_MODEL` 和可选的 `INGESTION_EVAL_API_KEY`，运行 `uv run --locked python -m scripts.evaluate_ingestion --mode api --confirm-approved-model --output <评测路径>`。模型只接收合成原文和模板。报告分别列出首轮、最多一次纠错后的结果及请求数，抽取门槛未达标退出 1。正式任期组归并和定级使用关系切片的确定性计算入口联验，接入前报告为 `not-run`。
+
+浏览器测试的维护者可用 `APP_E2E_SCREENSHOT_DIR` 指定核对台截图目录。内部 Playwright 服务保留生产队列与落库路径，合成模型仅接管最后一层 HTTP 传输。

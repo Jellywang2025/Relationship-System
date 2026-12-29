@@ -1,0 +1,385 @@
+import re
+import sqlite3
+from hashlib import sha256
+from typing import Annotated, Literal
+
+from fastapi import HTTPException
+from pydantic import Field
+
+from backend.ingestion_extract import Extraction, date_value, proposal
+from backend.record_orgs import add_alias, write_org
+from backend.record_routes import write_group
+from backend.record_store import one, register_short_name
+from backend.records import apply_facts, official_row
+from backend.records_models import (
+    GroupInput,
+    Input,
+    Name,
+    OrgInput,
+    Status,
+    TenureInput,
+    new_id,
+    normalize_month,
+    normalize_short_name,
+    now,
+)
+
+STATUS_WORDS = {
+    "active": ("现任", "至今", "目前任"),
+    "retired": ("退休", "离休"),
+    "transferred": ("调离", "调任"),
+    "investigated": ("调查", "双开", "开除党籍", "开除公职"),
+    "deceased": ("逝世", "去世"),
+}
+
+
+class ReviewProfile(Input):
+    name: Name
+    birth_ym: int | None = None
+    current_status: Status | None = None
+
+
+class ReviewTenure(TenureInput):
+    remember_alias: bool = False
+    new_org: OrgInput | None = None
+
+
+class ReviewGroup(Input):
+    rows: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=1, max_length=100)]
+    rank_override: Annotated[int, Field(ge=0, le=11)] | None = None
+
+
+class Commit(Input):
+    revision: Annotated[int, Field(ge=0)]
+    official_id: Name | None = None
+    decision: Literal["merge", "new"] | None = None
+    official: ReviewProfile | None = None
+    tenures: Annotated[list[ReviewTenure], Field(max_length=100)] | None = None
+    groups: Annotated[list[ReviewGroup], Field(max_length=100)] = Field(default_factory=list)
+
+
+def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> list[dict]:
+    register_short_name(conn)
+    candidates = conn.execute(
+        """
+        SELECT o.id, o.name, o.birth_ym, o.birth_precision, r.name AS hometown
+        FROM officials o LEFT JOIN org_nodes r ON r.id=o.hometown_region_id
+        WHERE o.id=? OR short_name(o.name)=? OR EXISTS (
+            SELECT 1 FROM json_each(o.aliases_json) a WHERE short_name(a.value)=?
+        ) OR EXISTS (
+            SELECT 1 FROM source_documents s
+            WHERE s.official_id=o.id AND s.source_type='wikipedia' AND s.external_id=?
+        ) ORDER BY o.name, o.id
+        """,
+        (
+            task["target_official_id"],
+            normalize_short_name(name),
+            normalize_short_name(name),
+            source.get("external_id") if source.get("source_type") == "wikipedia" else None,
+        ),
+    )
+    return [
+        {
+            **dict(person),
+            "recent_tenures": [
+                dict(row)
+                for row in conn.execute(
+                    """
+                SELECT start_ym, end_ym, is_current, title, raw_org_name FROM tenures
+                WHERE official_id=? ORDER BY start_ym DESC, id LIMIT 2
+                """,
+                    (person["id"],),
+                )
+            ],
+        }
+        for person in candidates
+    ]
+
+
+def org_choices(conn: sqlite3.Connection, raw_name: str | None) -> tuple[dict | None, list[dict]]:
+    if not raw_name or not (name := normalize_short_name(raw_name)):
+        return None, []
+    register_short_name(conn)
+    exact = conn.execute(
+        """
+        SELECT id, name FROM org_nodes WHERE short_name(name)=?
+        UNION SELECT o.id, o.name FROM org_aliases a JOIN org_nodes o ON o.id=a.org_node_id
+          WHERE short_name(a.alias_name)=?
+        ORDER BY name, id
+        """,
+        (name, name),
+    ).fetchall()
+    if len(exact) == 1:
+        return dict(exact[0]), []
+    if exact:
+        return None, list(map(dict, exact))
+    similar = conn.execute(
+        """
+        SELECT id, name FROM org_nodes
+        WHERE length(?) >= 3 AND instr(short_name(name), ?) > 0
+        ORDER BY length(name), name, id LIMIT 5
+        """,
+        (name, name),
+    )
+    return None, list(map(dict, similar))
+
+
+def date_warning(row: TenureInput) -> str | None:
+    try:
+        start, sp = normalize_month(row.start_ym, row.start_precision, last=1)
+        end, ep = normalize_month(row.end_ym, row.end_precision, last=12)
+    except HTTPException:
+        return "日期格式不正确"
+    if start is not None and end is not None and start > end:
+        return "结束日期早于开始日期"
+    if sp == "year" or ep == "year":
+        return "有日期只精确到年份"
+    if start is None or (end is None and not row.is_current):
+        return "有日期或结束状态未明确"
+    return None
+
+
+def tenure_change(
+    conn: sqlite3.Connection, official_id: str | None, row: TenureInput
+) -> tuple[str, str | None]:
+    if not official_id:
+        return "added", None
+    start, precision = normalize_month(
+        row.start_ym, row.start_precision or row.date_precision, last=1
+    )
+    if start is None:
+        return "added", None
+    old = conn.execute(
+        """
+        SELECT id, end_ym, is_current, is_manually_edited FROM tenures
+        WHERE official_id=? AND record_kind=? AND title=? AND start_ym=? AND start_precision=?
+          AND ((org_node_id IS NOT NULL AND org_node_id=?) OR raw_org_name IS ?)
+        ORDER BY id LIMIT 2
+        """,
+        (
+            official_id,
+            row.record_kind,
+            row.title,
+            start,
+            precision,
+            row.org_node_id,
+            row.raw_org_name,
+        ),
+    ).fetchall()
+    if len(old) > 1:
+        return "ambiguous", None
+    if not old:
+        return "added", None
+    previous = old[0]
+    if row.end_ym is not None and previous["end_ym"] is None:
+        return ("manual", None) if previous["is_manually_edited"] else ("closed", previous["id"])
+    end, _ = normalize_month(row.end_ym, row.end_precision or row.date_precision, last=12)
+    if end != previous["end_ym"] or row.is_current != bool(previous["is_current"]):
+        return "conflict", None
+    return "same", None
+
+
+def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | None) -> dict | None:
+    if not task["draft_json"]:
+        return None
+    draft = Extraction.model_validate_json(task["draft_json"])
+    profile = draft.official
+    raw = source["raw_text"]
+    birth = (
+        date_value(profile.birth_text)
+        if profile.birth_quote
+        and profile.birth_quote in raw
+        and profile.birth_text
+        and profile.birth_text in profile.birth_quote
+        and "生" in profile.birth_quote
+        else None
+    )
+    status = (
+        profile.status
+        if (
+            profile.status_quote
+            and profile.status_quote in raw
+            and any(word in profile.status_quote for word in STATUS_WORDS.get(profile.status, ()))
+        )
+        else None
+    )
+    people = matches(conn, profile.name, task, source)
+    suggested_target = target or task["target_official_id"]
+    rows = []
+    for extracted in draft.tenures:
+        row = proposal(extracted)
+        exact, choices = org_choices(conn, row.raw_org_name)
+        if exact:
+            row.org_node_id = exact["id"]
+        principal = extracted.principal
+        supported_principal = (
+            principal
+            if principal
+            and re.search(
+                re.escape(principal) + r"(?:同志)?(?:的)?(?:专职|工作|机要)?秘书(?!长)",
+                extracted.source_quote,
+            )
+            else None
+        )
+        warning = date_warning(row)
+        change = (
+            None if warning == "日期格式不正确" else tenure_change(conn, suggested_target, row)[0]
+        )
+        rows.append(
+            {
+                **row.model_dump(exclude={"source_doc_id", "tenure_group_id"}),
+                "org_exact": exact,
+                "org_choices": choices,
+                "date_warning": warning,
+                "change": change,
+                "principal_candidate": principal,
+                "principal_supported": bool(supported_principal),
+                "action": extracted.action,
+            }
+        )
+    return {
+        "official": {"name": profile.name, "birth_ym": birth, "current_status": status},
+        "status_candidate": profile.status if profile.status != "unknown" and not status else None,
+        "birth_warning": bool(profile.birth_text and birth is None),
+        "tenures": rows,
+        "matches": people,
+    }
+
+
+def resolve_organization(conn: sqlite3.Connection, row: ReviewTenure) -> None:
+    if row.new_org:
+        if row.org_node_id:
+            raise HTTPException(422, "新建机构与已有机构只能选择一项")
+        if row.new_org.node_type == "region":
+            raise HTTPException(422, "请在机构树中维护行政区划")
+        exact, choices = org_choices(conn, row.new_org.name)
+        if exact or choices and any(node["name"] == row.new_org.name for node in choices):
+            raise HTTPException(409, "该标准机构已存在，请选择已有机构")
+        row.org_node_id = new_id()
+        write_org(conn, row.org_node_id, row.new_org, update=False)
+    if row.remember_alias:
+        if not row.org_node_id or not row.raw_org_name:
+            raise HTTPException(422, "记忆机构简称前请选择标准机构")
+        one(conn, "SELECT id FROM org_nodes WHERE id=?", (row.org_node_id,), "机构不存在")
+        alias = normalize_short_name(row.raw_org_name)
+        if not alias:
+            raise HTTPException(422, "机构简称不能为空")
+        register_short_name(conn)
+        if conn.execute(
+            "SELECT 1 FROM org_nodes WHERE short_name(name)=? AND id<>?",
+            (alias, row.org_node_id),
+        ).fetchone():
+            raise HTTPException(409, "该名称已是其他机构的标准名")
+        add_alias(conn, row.org_node_id, alias)
+
+
+def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) -> str:
+    checks = preview(conn, task, source, data.official_id)
+    if data.official is None and checks is None:
+        raise HTTPException(422, "请填写人物及核对后的履历")
+    profile = data.official or ReviewProfile.model_validate(checks["official"] if checks else {})
+    people = matches(conn, profile.name, task, source)
+    identifier = data.official_id
+    if identifier:
+        if data.decision != "merge":
+            raise HTTPException(422, "请明确确认合并至所选档案")
+        official_row(conn, identifier)
+    elif (people or (checks and checks["matches"])) and data.decision != "new":
+        raise HTTPException(409, "发现已有档案，请确认合并或新建独立人物")
+    elif data.decision == "merge":
+        raise HTTPException(422, "请选择要合并的人物档案")
+    rows = data.tenures
+    if rows is None:
+        if checks is None:
+            raise HTTPException(422, "请提交核对过的履历")
+        rows = [
+            ReviewTenure.model_validate(
+                {k: v for k, v in row.items() if k in TenureInput.model_fields}
+            )
+            for row in checks["tenures"]
+        ]
+    facts = []
+    indexed_ids: dict[int, str] = {}
+    seen = set()
+    for index, row in enumerate(rows):
+        quote = row.source_quote
+        if not quote or not quote.strip() or quote not in source["raw_text"]:
+            raise HTTPException(422, "每段履历须引用此条资料中的原文")
+        if row.title not in quote or (row.raw_org_name and row.raw_org_name not in quote):
+            raise HTTPException(422, "请核对原文摘录中的机构与职务")
+        resolve_organization(conn, row)
+        identity = (row.record_kind, row.org_node_id or row.raw_org_name, row.title, row.start_ym)
+        if identity in seen and row.start_ym is not None:
+            raise HTTPException(422, "同一次审核包含重复的履历段")
+        seen.add(identity)
+        change, existing = tenure_change(conn, identifier, row)
+        if change in {"manual", "conflict", "ambiguous"}:
+            raise HTTPException(409, "已有履历存在冲突，请在人物档案中核对后重新提交")
+        if change == "same":
+            continue
+        if change == "closed":
+            facts.append(
+                {
+                    "id": existing,
+                    "end_ym": row.end_ym,
+                    "end_precision": row.end_precision or row.date_precision,
+                    "is_current": False,
+                    "source_quote": quote,
+                    "source_doc_id": source["id"],
+                }
+            )
+        else:
+            tenure_id = new_id()
+            indexed_ids[index] = tenure_id
+            facts.append(
+                {
+                    **row.model_dump(
+                        exclude={
+                            "source_doc_id",
+                            "tenure_group_id",
+                            "remember_alias",
+                            "new_org",
+                        }
+                    ),
+                    "id": tenure_id,
+                }
+            )
+    used = set()
+    groups = []
+    for group in data.groups:
+        members = set(group.rows)
+        if members.intersection(used) or not members.issubset(indexed_ids):
+            raise HTTPException(422, "任期组只能包含本次新增且未归入其他组的履历")
+        used.update(members)
+        groups.append(
+            GroupInput(
+                tenure_ids=[indexed_ids[index] for index in sorted(members)],
+                rank_override=group.rank_override,
+            )
+        )
+    public = profile.model_dump(exclude_none=True)
+    if identifier:
+        public.pop("name")
+    identifier = apply_facts(
+        conn,
+        official_id=identifier,
+        facts={
+            "official": public,
+            "source_doc_id": source["id"],
+            "tenures": facts,
+        },
+    )
+    for group in groups:
+        write_group(conn, identifier, new_id(), group, update=False)
+    conn.execute(
+        """
+        UPDATE ingestion_tasks SET status='committed', official_id=?, commit_signature=?, display_name=?,
+            updated_at=?, revision=revision+1 WHERE id=?
+        """,
+        (identifier, review_signature(data), profile.name, now(), task["id"]),
+    )
+    return identifier
+
+
+def review_signature(data: Commit) -> str:
+    return sha256(data.model_dump_json().encode("utf-8")).hexdigest()

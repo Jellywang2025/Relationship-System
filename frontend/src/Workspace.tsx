@@ -1,5 +1,5 @@
 import {
-  Building2, ChartNoAxesCombined, GitFork, LayoutGrid, LogOut, Menu, Search, Settings,
+  Building2, ChartNoAxesCombined, ClipboardCheck, GitFork, LayoutGrid, LogOut, Menu, Search, Settings,
   Shield, ShieldCheck, UserRoundSearch,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -10,6 +10,7 @@ const library = [
   { path: "/", label: "总览与搜索", icon: LayoutGrid },
   { path: "/officials", label: "官员档案库", icon: UserRoundSearch },
   { path: "/timeline", label: "时光机", icon: ChartNoAxesCombined },
+  { path: "/ingestion", label: "线索核查", icon: ClipboardCheck },
   { path: "/orgs", label: "机构树治理", icon: Building2 },
   { path: "/settings", label: "系统设置", icon: Settings },
 ];
@@ -108,7 +109,7 @@ export function Workspace({
           </div>
       </aside>
       <main id="main" className="content" tabIndex={-1}>
-        {pathname !== "/" && pathname !== "/officials" &&
+        {pathname !== "/" && pathname !== "/officials" && pathname !== "/ingestion" &&
           <div className="workspace-search"><GlobalSearch key={pathname} /></div>}
         {children}
       </main>

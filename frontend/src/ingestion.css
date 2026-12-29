@@ -1,0 +1,73 @@
+.ingestion-page { display: grid; gap: 16px; min-width: 0; }
+.ingest-toolbar, .ingest-panel { min-width: 0; border: 1px solid var(--outline); border-radius: 8px; background: var(--paper); }
+.ingest-toolbar { padding: 12px 16px; }
+.ingest-tabs, .ingest-summary, .ingest-actions, .ingest-pagination { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ingest-tabs { width: fit-content; padding: 4px; background: #f0f2f5; border: 1px solid #e2e8f0; border-radius: 8px; }
+.ingest-summary { gap: 10px; margin-top: 14px; }
+.ingest-count { padding: 3px 8px; color: #475569; background: #f1f4f8; border-radius: 5px; font-size: .85rem; }
+.ingest-count.confirmed { background: #d7f5f0; color: #0f645d; }
+.ingest-count.alert { background: #ffdfce; color: #873700; }
+.ingest-count.risk { background: #fee8e7; color: #a61919; }
+.ingest-count.running { background: #e5edfd; color: var(--brand); }
+.ingest-entry { display: grid; gap: 10px; margin-top: 12px; padding-block: 12px 2px; border-top: 1px solid #e2e8f0; }
+.ingest-entry .button { justify-self: start; }
+.ingest-entry p { margin: 0; }
+.ingest-entry label, .ingest-row-edit label, .ingest-fields label, .ingest-group { display: grid; gap: 4px; min-width: 0; }
+.ingest-check { display: flex !important; align-items: center; gap: 8px !important; min-height: 36px; }
+.ingest-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ingest-batch-preview { max-height: 170px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; }
+.ingest-batch-preview ul { margin: 6px 0; padding-left: 22px; }
+.ingest-queue { display: flex; align-items: center; gap: 8px; }
+.ingest-queue strong { flex: none; }
+.ingest-queue-items { display: flex; gap: 8px; min-width: 0; overflow-x: auto; padding-bottom: 2px; }
+.ingest-pill { flex: none; min-height: 32px; padding: 3px 12px; background: #fff; color: var(--ink); border: 1px solid var(--outline); border-radius: 20px; }
+.ingest-pill[data-status="manual_paste_required"], .ingest-pill[data-status="failed"] { color: #b91c1c; border-color: #f3aaaa; }
+.ingest-pill[data-status="committed"] { color: #0f766e; border-color: #a7d1cf; }
+.ingest-pill[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+.ingest-workbench { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: stretch; gap: 16px; }
+.ingest-panel > header { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 14px 16px; background: #f5f6f8; border-bottom: 1px solid var(--outline); border-radius: 8px 8px 0 0; }
+.ingest-panel h2 { font-size: 1rem; margin: 0; }
+.ingest-source-link { display: inline-flex; align-items: center; gap: 4px; font-weight: 650; color: var(--brand); }
+.ingest-risk-banner { margin: 0; padding: 10px 16px; color: #9d1717; background: #fff0f0; border-bottom: 1px solid #f4cccc; }
+.ingest-original { padding: 16px 20px; }
+.ingest-original summary { font-size: .82rem; color: #475569; margin-bottom: 10px; }
+.ingest-original-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.95; }
+.ingest-original footer { display: grid; gap: 4px; margin-top: 18px; padding-top: 12px; color: #475569; border-top: 1px solid #e2e8f0; font-size: .8rem; overflow-wrap: anywhere; }
+.ingest-empty { margin: 16px; color: #475569; }
+.ingest-review-body { display: grid; gap: 12px; padding: 16px; }
+.ingest-review-body > p, .ingest-warning p { margin: 0; }
+.ingest-warning { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid #edaa80; border-radius: 8px; background: #fdf7f3; color: #7b380e; overflow-wrap: anywhere; }
+.ingest-warning h3, .ingest-preview h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: .95rem; }
+.ingest-warning mark { padding: 2px 4px; background: #ffdfce; border-radius: 4px; color: #732f09; }
+.ingest-match-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ingest-match { display: flex; align-items: flex-start; gap: 6px; border: 1px solid var(--outline); border-radius: 6px; background: #fff; padding: 8px; color: #20262e; }
+.ingest-match input[type="radio"] { width: 16px; min-height: 16px; margin: 3px 2px 0; accent-color: var(--brand); }
+.ingest-match:has(input:checked) { background: #eff3fb; border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.ingest-match small { display: block; margin-top: 4px; color: #475569; }
+.ingest-preview { border: 1px solid #acd0cd; border-radius: 8px; overflow: hidden; }
+.ingest-preview h3 { background: #def6f3; color: #096a63; padding: 10px 12px; }
+.ingest-table-scroll { overflow-x: auto; }
+.ingest-preview table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+.ingest-preview th, .ingest-preview td { padding: 8px 10px; border-top: 1px solid #e2e8f0; }
+.ingest-preview th { background: #f2f4f7; }
+.ingest-preview td small { display: block; }
+.ingest-row-edit { border: 1px solid #e2e8f0; padding: 7px 10px; border-radius: 6px; }
+.ingest-row-edit[open] { display: grid; gap: 8px; }
+.ingest-row-edit[open] summary { margin-bottom: 8px; }
+.ingest-review-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--outline); background: #f5f6f8; border-radius: 0 0 8px 8px; padding: 12px 16px; }
+.ingest-review-footer .primary { margin-left: auto; }
+.ingest-review-footer { position: sticky; bottom: 0; }
+.ingest-choices { display: grid; gap: 10px; margin: 0; padding-left: 18px; }
+@media (max-width: 900px) {
+  .ingest-workbench { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .ingest-toolbar, .ingest-review-body { padding: 12px; }
+  .ingest-tabs { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ingest-pill, .ingest-check, .ingest-original summary, .ingest-row-edit summary { min-height: 44px; }
+  .ingest-match-options { grid-template-columns: minmax(0, 1fr); }
+  .ingest-review-footer .primary { margin-left: 0; }
+}
+@media (min-width: 901px) {
+  .ingest-toolbar .button, .ingest-warning .button, .ingest-review-footer .button { min-height: 32px; padding-block: 4px; }
+}

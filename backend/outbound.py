@@ -19,6 +19,10 @@ class OutboundURLRejected(ValueError):
     pass
 
 
+class GovernmentDomainRejected(OutboundURLRejected):
+    pass
+
+
 def validate_outbound_url(
     raw: str,
     *,
@@ -60,7 +64,7 @@ def validate_outbound_url(
     if address is not None:
         raise invalid
     if labels[-1] == "gov" or (len(labels[-1]) == 2 and labels[-2] in {"gov", "gouv", "gob", "go"}):
-        raise OutboundURLRejected("禁止请求政府域名")
+        raise GovernmentDomainRejected("禁止请求政府域名")
     if allowed_hosts is not None and host not in allowed_hosts:
         raise OutboundURLRejected("来源域名未获批准")
     if (

@@ -27,7 +27,7 @@ export default defineConfig({
   },
   webServer: external ? undefined : {
     command: '"' + (process.env.CHECK_PYTHON ?? "python") +
-      '" -m uvicorn backend.main:create_app --factory --host 127.0.0.1 --port 17643 --no-access-log',
+      '" -m uvicorn tests.ingestion_browser_server:create_app --factory --host 127.0.0.1 --port 17643 --no-access-log',
     cwd: root,
     url: baseURL + "/api/health",
     reuseExistingServer: false,

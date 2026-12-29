@@ -1,0 +1,82 @@
+"""真实 ASGI 应用，浏览器测试仅替换已知合成模型的最终 HTTP 传输。"""
+
+import json
+
+import httpx
+
+from backend.main import create_server_app
+
+TEXT = (
+    "贺澄仪，1971年8月生，青岚澄屿人。\n\n"
+    "2011年至2013年任澄屿市委办综合科科长；"
+    "2013年5月至2016年9月任澄屿市委办副主任；"
+    "2016年9月至2020年4月任白岚县委书记；"
+    "2020年4月至今任临杉市政府常务副市长。"
+)
+RESPONSE = {
+    "official": {
+        "name": "贺澄仪",
+        "name_quote": "贺澄仪",
+        "birth_text": "1971年8月",
+        "birth_quote": "1971年8月生",
+    },
+    "tenures": [
+        {
+            "raw_org_name": "澄屿市委办",
+            "title": "综合科科长",
+            "start_text": "2011年",
+            "end_text": "2013年",
+            "source_quote": "2011年至2013年任澄屿市委办综合科科长",
+        },
+        {
+            "raw_org_name": "澄屿市委办",
+            "title": "副主任",
+            "start_text": "2013年5月",
+            "end_text": "2016年9月",
+            "source_quote": "2013年5月至2016年9月任澄屿市委办副主任",
+        },
+        {
+            "raw_org_name": "白岚县委",
+            "title": "书记",
+            "start_text": "2016年9月",
+            "end_text": "2020年4月",
+            "source_quote": "2016年9月至2020年4月任白岚县委书记",
+        },
+        {
+            "raw_org_name": "临杉市政府",
+            "title": "常务副市长",
+            "start_text": "2020年4月",
+            "end_text": "至今",
+            "source_quote": "2020年4月至今任临杉市政府常务副市长",
+        },
+    ],
+}
+
+
+def offline_send(_transport, request: httpx.Request) -> httpx.Response:
+    if request.url != httpx.URL("https://model.example.test/v1/chat/completions"):
+        raise httpx.ConnectError("浏览器测试仅允许合成模型响应")
+    raw = json.loads(request.content)["messages"][1]["content"]
+    if raw == TEXT:
+        draft = RESPONSE
+    elif raw == "陆绮湉。":
+        draft = {"official": {"name": "陆绮湉", "name_quote": "陆绮湉"}, "tenures": []}
+    else:
+        raise httpx.ConnectError("合成模型没有对应文本")
+    return httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(draft, ensure_ascii=False),
+                    }
+                }
+            ]
+        },
+    )
+
+
+def create_app():
+    httpx.HTTPTransport.handle_request = offline_send
+    return create_server_app()

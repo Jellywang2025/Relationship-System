@@ -7,7 +7,16 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from backend import auth, backup, record_orgs, record_queries, record_routes, settings
+from backend import (
+    auth,
+    backup,
+    ingestion,
+    ingestion_routes,
+    record_orgs,
+    record_queries,
+    record_routes,
+    settings,
+)
 from backend.bootstrap import initialize_store
 from backend.config import Config
 from backend.db import Database
@@ -19,18 +28,26 @@ CONTENT_SECURITY_POLICY = (
 )
 
 
-def create_app() -> FastAPI:
+def create_app(*, run_ingestion: bool = False) -> FastAPI:
     config = Config.from_env()
     database = Database(config)
+    worker = ingestion.new_worker()
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def lifespan(app: FastAPI):
         initialize_store(database, config)
-        yield
+        ingestion.recover_tasks(database)
+        thread = ingestion.start_worker(app) if run_ingestion else None
+        try:
+            yield
+        finally:
+            if thread is not None:
+                await run_in_threadpool(ingestion.stop_worker, worker, thread)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.database = database
+    app.state.ingestion_worker = worker
 
     @app.middleware("http")
     async def protect_requests(
@@ -85,6 +102,7 @@ def create_app() -> FastAPI:
     app.include_router(record_orgs.router)
     app.include_router(record_routes.router)
     app.include_router(record_queries.router)
+    app.include_router(ingestion_routes.router)
 
     frontend = config.frontend_dir
     if (frontend / "index.html").is_file():
@@ -97,3 +115,7 @@ def create_app() -> FastAPI:
             return FileResponse(frontend / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
+
+
+def create_server_app() -> FastAPI:
+    return create_app(run_ingestion=True)

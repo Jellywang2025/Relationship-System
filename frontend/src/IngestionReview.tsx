@@ -1,0 +1,301 @@
+import { AlertTriangle, CalendarDays, CheckCircle2, Landmark } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { explain, requestJson } from "./api";
+import {
+  dateLabel, dateRange, profileStatuses, recordKinds, taskPath,
+  type Detail, type Draft, type Organization, type ReviewRow,
+} from "./ingestionApi";
+import { useLoad, type Items } from "./recordUi";
+import { Feedback } from "./Workspace";
+
+type EditedRow = ReviewRow & {
+  key: number; remember_alias?: boolean; newOrg?: string; region?: string; group?: string;
+};
+type Choice = "new" | string;
+const stages: Record<string, string> = {
+  added: "新增", closed: "补全结束时间", same: "无变动",
+  ambiguous: "多条履历匹配", manual: "已有人工修订", conflict: "已有履历冲突",
+};
+const vacantRow: ReviewRow = {
+  record_kind: "employment", raw_org_name: null, title: "", start_ym: null, end_ym: null,
+  is_current: false, raw_date_text: null, is_concurrent: false, is_acting: false, role_type: "other",
+  rank_level: 0, explicit_principal_name: null, source_quote: "", org_node_id: null,
+};
+
+function DateEdit({ title, value, change, disabled }: {
+  title: string; value: number | null; change: (value: number | null) => void; disabled?: boolean;
+}) {
+  return <label>{title}<input aria-label={title} inputMode="numeric" type="text" maxLength={6}
+    pattern="[0-9]{4}([0-9]{2})?" placeholder="年份或年月" disabled={disabled}
+    value={value ?? ""} onChange={(event) => {
+      const digits = event.target.value;
+      if (/^\d{0,6}$/.test(digits)) change(digits === "" ? null : Number(digits));
+    }} /></label>;
+}
+
+function OrganizationEdit({ row, organizations, edit }: {
+  row: EditedRow; organizations: Organization[]; edit: (change: Partial<EditedRow>) => void;
+}) {
+  return <>
+    <label>标准机构<select value={row.newOrg !== undefined ? "new" : row.org_node_id ?? ""}
+      onChange={(event) => {
+        const value = event.target.value;
+        if (value === "new") edit({ newOrg: row.raw_org_name ?? "", org_node_id: null, remember_alias: false });
+        else edit({ newOrg: undefined, org_node_id: value || null, remember_alias: false });
+      }}>
+      <option value="">保留原始机构名</option>
+      {organizations.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+      <option value="new">新建标准机构</option>
+    </select></label>
+    {row.newOrg !== undefined && <>
+      <label>标准机构名称<input required maxLength={256} value={row.newOrg}
+        onChange={(event) => edit({ newOrg: event.target.value })} /></label>
+      <label>所属行政区划<select required value={row.region ?? ""}
+        onChange={(event) => edit({ region: event.target.value })}>
+        <option value="">请选择</option>
+        {organizations.filter((org) => org.node_type === "region").map((org) =>
+          <option key={org.id} value={org.id}>{org.name}</option>)}
+      </select></label>
+    </>}
+    {(row.org_node_id || row.newOrg !== undefined) && row.raw_org_name &&
+      <label className="ingest-check"><input type="checkbox" checked={row.remember_alias ?? false}
+        onChange={(event) => edit({ remember_alias: event.target.checked })} />记住原始机构简称</label>}
+  </>;
+}
+
+function EditRow({ row, organizations, edit, remove, canGroup }: {
+  row: EditedRow; organizations: Organization[]; edit: (change: Partial<EditedRow>) => void;
+  remove: () => void; canGroup: boolean;
+}) {
+  return <details className="ingest-row-edit" open={!row.title || !row.source_quote}>
+    <summary>编辑 {row.title || "新增履历"}</summary>
+    <div className="ingest-fields">
+      <label>记录类别<select value={row.record_kind} onChange={(event) => {
+        const record_kind = event.target.value as ReviewRow["record_kind"];
+        edit({ record_kind, role_type: record_kind === "employment" ? "other" : "student" });
+      }}>{Object.entries(recordKinds).map(([value, label]) =>
+        <option key={value} value={value}>{label}</option>)}</select></label>
+      <label>原始机构名<input value={row.raw_org_name ?? ""} maxLength={256}
+        onChange={(event) => edit({ raw_org_name: event.target.value || null })} /></label>
+      <label>职务或学习内容<input value={row.title} required maxLength={256}
+        onChange={(event) => edit({ title: event.target.value })} /></label>
+      <OrganizationEdit row={row} organizations={organizations} edit={edit} />
+      <DateEdit title="开始年月" value={row.start_ym} change={(start_ym) => edit({ start_ym })} />
+      <DateEdit title="结束年月" value={row.end_ym} disabled={row.is_current}
+        change={(end_ym) => edit({ end_ym })} />
+      <label className="ingest-check"><input type="checkbox" checked={row.is_current}
+        onChange={(event) => edit({ is_current: event.target.checked, end_ym: null })} />原文明确至今</label>
+      <label className="ingest-check"><input type="checkbox" checked={row.is_concurrent}
+        onChange={(event) => edit({ is_concurrent: event.target.checked })} />同期兼职</label>
+      <label className="ingest-check"><input type="checkbox" checked={row.is_acting}
+        onChange={(event) => edit({ is_acting: event.target.checked })} />代理或挂职</label>
+      <label>明确服务对象<input value={row.explicit_principal_name ?? ""} maxLength={256}
+        onChange={(event) => edit({ explicit_principal_name: event.target.value || null })} /></label>
+      <label>人工级别<input type="number" min={0} max={11} value={row.rank_level}
+        onChange={(event) => edit({ rank_level: Number(event.target.value) })} /></label>
+      {canGroup && <label>手动任期组<select value={row.group ?? ""} onChange={(event) => edit({
+        group: event.target.value || undefined,
+      })}><option value="">自动处理</option>
+        {Array.from({ length: 10 }, (_, index) => String(index + 1)).map((group) =>
+          <option key={group} value={group}>任期组 {group}</option>)}
+      </select></label>}
+    </div>
+    <label>原文摘录<textarea required value={row.source_quote} rows={2} maxLength={1800}
+      onChange={(event) => edit({ source_quote: event.target.value })} /></label>
+    <button className="button subtle" type="button" onClick={remove}>从本次审核移除</button>
+  </details>;
+}
+
+export function IngestionReview({ task, busy, next, submit }: {
+  task: Detail; busy: boolean; next?: string; submit: (action: string, body?: object) => void;
+}) {
+  const draft = task.draft;
+  const [official, setOfficial] = useState(draft?.official ?? {
+    name: task.input_name ?? "", birth_ym: null, current_status: null,
+  });
+  const [rows, setRows] = useState<EditedRow[]>((draft?.tenures ?? []).map((row, key) => ({ ...row, key })));
+  const nextKey = useRef(rows.length);
+  const [decision, decide] = useState<{ name: string; choice: Choice }>();
+  const [diff, setDiff] = useState<ReviewRow[]>([]);
+  const [diffError, setDiffError] = useState("");
+  const [groupRanks, setGroupRanks] = useState<Record<string, number | null>>({});
+  const orgs = useLoad<Items<Organization>>("/api/orgs");
+  const organizations = orgs.data?.items ?? [];
+  const groups = [...new Set(rows.map((row) => row.group).filter((group) => group !== undefined))];
+  const taskId = task.id;
+  const lookup = useLoad<Detail>(
+    official.name.trim() && official.name !== draft?.official.name
+      ? taskPath(taskId) + "?candidate_name=" + encodeURIComponent(official.name.trim()) : null,
+    200,
+  );
+  const matches: Draft["matches"] = lookup.data?.review_matches ?? draft?.matches ?? [];
+  const choice = decision?.name === official.name ? decision.choice :
+    draft && official.name === draft.official.name && !matches.length ? "new" : undefined;
+  const target = choice && choice !== "new" ? choice : undefined;
+
+  useEffect(() => {
+    if (!target) return;
+    const controller = new AbortController();
+    setDiff([]);
+    setDiffError("");
+    void requestJson<Detail>(taskPath(taskId) + "?official_id=" + encodeURIComponent(target), {
+      signal: controller.signal,
+    }).then((detail) => {
+      if (!controller.signal.aborted) setDiff(detail.draft?.tenures ?? []);
+    }).catch((error) => {
+      if (!controller.signal.aborted) setDiffError(explain(error));
+    });
+    return () => controller.abort();
+  }, [target, taskId]);
+
+  function edit(key: number, change: Partial<EditedRow>) {
+    setRows((previous) => previous.map((row) => row.key === key ? { ...row, ...change } : row));
+  }
+  const aliases = new Map<string, { choices: Organization[]; rows: EditedRow[] }>();
+  for (const row of rows) {
+    if (!row.raw_org_name || !row.org_choices?.length) continue;
+    const alert = aliases.get(row.raw_org_name) ?? { choices: row.org_choices, rows: [] };
+    alert.rows.push(row);
+    aliases.set(row.raw_org_name, alert);
+  }
+  const warnings = rows.filter((row) => row.date_warning).length +
+    rows.filter((row) => row.principal_candidate).length + aliases.size +
+    (matches.length ? 1 : 0) + (draft?.status_candidate || draft?.birth_warning ? 1 : 0);
+  return <form onSubmit={(event) => {
+    event.preventDefault();
+    const tenures = rows.map((row) => ({
+      record_kind: row.record_kind, raw_org_name: row.raw_org_name, title: row.title,
+      start_ym: row.start_ym, end_ym: row.end_ym, is_current: row.is_current,
+      raw_date_text: row.raw_date_text, is_concurrent: row.is_concurrent, is_acting: row.is_acting,
+      role_type: row.explicit_principal_name && row.record_kind === "employment" ? "secretary" : row.role_type,
+      rank_level: row.rank_level, explicit_principal_name: row.explicit_principal_name,
+      source_quote: row.source_quote, org_node_id: row.org_node_id, remember_alias: row.remember_alias ?? false,
+      new_org: row.newOrg === undefined ? null : {
+        name: row.newOrg, node_type: "org", parent_id: row.region, region_id: row.region,
+      },
+    }));
+    submit("commit", {
+      decision: target ? "merge" : "new", official_id: target, official, tenures,
+      groups: groups.map((group) => ({
+        rows: rows.flatMap((row, index) => row.group === group ? [index] : []),
+        rank_override: groupRanks[group] ?? null,
+      })),
+    });
+  }}>
+    <div className="ingest-review-body">
+      {(matches.length > 0 || !draft || official.name !== draft.official.name) && <section className="ingest-warning">
+        <h3><AlertTriangle size={17} aria-hidden="true" /> {matches.length ? "疑似重名，请选择档案" : "请选择入库方式"}</h3>
+        <div className="ingest-match-options">
+          {matches.map((person) => <label key={person.id} className="ingest-match">
+            <input type="radio" name="person" required value={person.id} checked={choice === person.id}
+              onChange={() => decide({ name: official.name, choice: person.id })} />
+            <span><strong>合并至 {person.name}</strong>
+              <small>{dateLabel(person.birth_ym)} · {person.hometown ?? "籍贯未记录"}</small>
+              {person.recent_tenures.map((row, index) => <small key={index}>
+                {dateRange(row)} · {row.raw_org_name} {row.title}
+              </small>)}
+            </span>
+          </label>)}
+          <label className="ingest-match"><input type="radio" name="person" required value="new"
+            checked={choice === "new"} onChange={() => decide({ name: official.name, choice: "new" })} />
+            <span><strong>确认为不同人物</strong><small>新建独立档案</small></span>
+          </label>
+        </div>
+      </section>}
+      <details open={!draft} className="ingest-row-edit">
+        <summary>{official.name || "人物资料"} · 编辑资料</summary>
+        <div className="ingest-fields">
+          <label>人物姓名<input value={official.name} required maxLength={256}
+            onChange={(event) => setOfficial({ ...official, name: event.target.value })} /></label>
+          <DateEdit title="出生年月" value={official.birth_ym}
+            change={(birth_ym) => setOfficial({ ...official, birth_ym })} />
+          <label>人物状态<select value={official.current_status ?? ""} onChange={(event) =>
+            setOfficial({ ...official, current_status: event.target.value || null })}>
+            <option value="">未确认</option>
+            {Object.entries(profileStatuses).map(([value, label]) =>
+              <option key={value} value={value}>{label}</option>)}
+          </select></label>
+        </div>
+      </details>
+      {(draft?.status_candidate || draft?.birth_warning) && <div className="ingest-warning">
+        {draft.status_candidate && <p>人物状态缺少明确原文依据，请核对后填写。</p>}
+        {draft.birth_warning && <p>出生年月需要核对原文。</p>}
+      </div>}
+      <Feedback error={orgs.error || diffError || lookup.error || undefined} />
+      {[...aliases].map(([name, alert]) => <section key={name} className="ingest-warning">
+          <h3><Landmark size={17} aria-hidden="true" /> 机构简称归一化建议</h3>
+          <p>原文 <mark>{name}</mark></p>
+          <div className="ingest-actions">{alert.choices.map((org) => {
+            const chosen = alert.rows.every((row) => row.org_node_id === org.id && row.remember_alias);
+            return <button key={org.id} type="button" className={"button " + (chosen ? "primary" : "secondary")}
+              aria-pressed={chosen} onClick={() => {
+                const keys = new Set(alert.rows.map((row) => row.key));
+                setRows((previous) => previous.map((row) => !keys.has(row.key) ? row : {
+                  ...row, org_node_id: org.id, remember_alias: true, newOrg: undefined,
+                }));
+              }}>
+              采纳并记住别名 · {org.name}
+            </button>;
+          })}</div>
+        </section>)}
+      {rows.filter((row) => row.date_warning).map((row) =>
+        <section key={row.key} className="ingest-warning">
+          <h3><CalendarDays size={17} aria-hidden="true" /> 日期核对</h3>
+          <p><strong className="numeric">{dateRange(row)}</strong> · {row.title} · {row.date_warning}</p>
+          <div className="ingest-fields">
+            <DateEdit title="核对开始年月" value={row.start_ym}
+              change={(start_ym) => edit(row.key, { start_ym })} />
+            <DateEdit title="核对结束年月" value={row.end_ym} disabled={row.is_current}
+              change={(end_ym) => edit(row.key, { end_ym })} />
+          </div>
+        </section>)}
+      {rows.filter((row) => row.principal_candidate).map((row) =>
+        <section key={row.key} className="ingest-warning">
+          <h3><AlertTriangle size={17} aria-hidden="true" /> 核对服务对象</h3>
+          <p>{row.title} · {row.principal_candidate}</p>
+          {row.principal_supported && <label className="ingest-check"><input type="checkbox"
+            checked={row.explicit_principal_name === row.principal_candidate} onChange={(event) =>
+              edit(row.key, { explicit_principal_name: event.target.checked ? row.principal_candidate : null })} />
+            原文明确写明服务对象</label>}
+        </section>)}
+      <section className="ingest-preview">
+        <h3><CheckCircle2 size={17} aria-hidden="true" /> 履历预览
+          {warnings > 0 && <span className="ingest-count alert">{warnings} 处待核对</span>}</h3>
+        <div className="ingest-table-scroll"><table>
+          <thead><tr><th>任期区间</th><th>机构</th><th>职务</th><th>状态</th></tr></thead>
+          <tbody>{rows.map((row) => <tr key={row.key}><td className="numeric">{dateRange(row)}</td>
+            <td>{row.newOrg ?? organizations.find((org) => org.id === row.org_node_id)?.name ??
+              row.org_exact?.name ?? row.raw_org_name}</td>
+            <td>{row.title}{row.action && <small>{row.action}</small>}</td>
+            <td>{target ? stages[diff[row.key]?.change ?? ""] ?? "待核对" : "待入库"}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </section>
+      {rows.length > 0 && <details className="ingest-row-edit"
+        open={rows.some((row) => !row.title || !row.source_quote)}>
+        <summary>逐条编辑履历</summary>
+        {rows.map((row) => <EditRow key={row.key} row={row} organizations={organizations}
+        canGroup={!target || diff[row.key]?.change === "added"}
+        edit={(change) => edit(row.key, change)} remove={() =>
+          setRows((previous) => previous.filter((previousRow) => previousRow.key !== row.key))} />)}
+      </details>}
+      {groups.map((group) => <label className="ingest-group" key={group}>任期组 {group} · 人工修正级别
+        <input type="number" min={0} max={11} value={groupRanks[group] ?? ""} onChange={(event) =>
+          setGroupRanks({ ...groupRanks, [group]: event.target.value === "" ? null : Number(event.target.value) })} />
+      </label>)}
+      <button className="button secondary" type="button" onClick={() => {
+        const key = nextKey.current++;
+        setRows((previous) => [...previous, { ...vacantRow, key }]);
+      }}>添加履历段</button>
+    </div>
+    <footer className="ingest-review-footer">
+      <button className="button secondary" type="button" disabled={busy}
+        onClick={() => submit("skip")}>跳过此条</button>
+      <button className="button secondary" type="button" disabled={busy}
+        onClick={() => submit("retry")}>重新解析</button>
+      <button className="button primary" disabled={busy || !choice || lookup.busy || Boolean(lookup.error)}>
+        确认入库{next && " · 下一条 " + next}
+      </button>
+    </footer>
+  </form>;
+}

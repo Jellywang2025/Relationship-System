@@ -19,8 +19,8 @@ python_run() {
 static() {
     local interpreter
     interpreter=$(python_run -c 'import sys; print(sys.executable, end="")')
-    python_run -m ruff check backend tests scripts/performance_records.py
-    python_run -m ruff format --check --exclude tests/contracts backend tests scripts/performance_records.py
+    python_run -m ruff check backend tests scripts/performance_records.py scripts/evaluate_ingestion.py
+    python_run -m ruff format --check --exclude tests/contracts backend tests scripts/performance_records.py scripts/evaluate_ingestion.py
     python_run -m pyright --pythonpath "$interpreter"
     npm --prefix frontend run static
 }
