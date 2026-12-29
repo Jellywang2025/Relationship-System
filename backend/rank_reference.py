@@ -22,9 +22,14 @@ RANK_NAMES = {
     "副厅级": 6,
 }
 EXPLICIT_RANK = r"[（(](?:职级[：:]?)?(" + "|".join(RANK_NAMES) + r")[）)]"
+SHARED_TITLE_PREFIX = re.compile(
+    r"^(?:[省市州县区旗]委|[乡镇]党委|[省市县区乡镇]政府|人大常委会|政协)"
+)
 TEMPORARY = re.compile(
     r"挂职|借调|代理|代行|暂代|代任|临时|主持工作|代(?:[省市县区乡镇厅局]长|书记|主任)"
 )
+TEMPORARY_LINK = re.compile(r"(?:挂职|借调)(?:锻炼|工作)?(?:期间)?$")
+TEMPORARY_ENDED = re.compile(r"结束|期满|完成|返岗")
 NON_STANDARD = re.compile(
     r"大学|学院|党校|学校|医院|公司|集团|企业|联席会议|领导小组|筹备|临时|"
     r"开发区|经开区|高新区|示范区|试验区|新区|园区|派驻|派出"
@@ -120,7 +125,12 @@ def explicit_ranks(title: str, quote: str, raw_name: str) -> set[int]:
     in_title = re.findall(EXPLICIT_RANK, title)
     # 同一段原文可有多个同名职务。带单位的引文须定位到该单位的职务。
     anchor = re.escape(raw_name) + r"\s*(?:的|任|担任|当选为)?\s*" if raw_name else r"(?<![副代])"
-    in_quote = re.findall(anchor + re.escape(title) + r"\s*" + EXPLICIT_RANK, quote)
+    title_pattern = re.escape(title)
+    if (prefix := SHARED_TITLE_PREFIX.match(title)) and raw_name.endswith(prefix[0]):
+        remainder = title[prefix.end() :]
+        if remainder:
+            title_pattern = rf"(?:{title_pattern}|{re.escape(remainder)})"
+    in_quote = re.findall(anchor + title_pattern + r"\s*" + EXPLICIT_RANK, quote)
     return {RANK_NAMES[name] for name in (*in_title, *in_quote)}
 
 
@@ -133,9 +143,20 @@ def temporary_appointment(row: dict, action: str | None) -> bool:
     ):
         return True
     raw = row.get("raw_org_name") or ""
-    for clause in re.split(r"[。；;，,\n]", row.get("source_quote") or ""):
-        if raw in clause and title in clause and TEMPORARY.search(clause):
-            return True
+    for sentence in re.split(r"[。；;\n]", row.get("source_quote") or ""):
+        previous = ""
+        for clause in re.split(r"[，,]", sentence):
+            clause = clause.strip()
+            if raw in clause and title in clause:
+                if TEMPORARY.search(clause):
+                    return True
+                if (
+                    re.match(r"^(?:期间)?(?:任|担任)", clause)
+                    and TEMPORARY_LINK.search(previous)
+                    and not TEMPORARY_ENDED.search(previous)
+                ):
+                    return True
+            previous = clause
     return False
 
 
@@ -258,16 +279,15 @@ def rank_suggestion(
     explicit = explicit_ranks(title, row.get("source_quote") or "", row.get("raw_org_name") or "")
     if explicit:
         return next(iter(explicit)) if len(explicit) == 1 else 0
-    if temporary_appointment(row, action):
-        return 0
+    temporary = temporary_appointment(row, action)
     if ambiguous:
-        return RANK_NAMES.get(title, 0)
+        return 0 if temporary else RANK_NAMES.get(title, 0)
 
     policy = read_reference(reference)
     if org is None:
         matches = reference_organizations(policy, row.get("raw_org_name") or "")
         if len(matches) > 1:
-            return RANK_NAMES.get(title, 0)
+            return 0 if temporary else RANK_NAMES.get(title, 0)
         if matches:
             org = matches[0]
     ranks = policy.get("ranks")
@@ -275,5 +295,8 @@ def rank_suggestion(
     name = org["name"] if org else row.get("raw_org_name")
     roles = ranks.get(name)
     if isinstance(roles, dict) and (rank := rank_value(roles.get(title))) is not None:
-        return rank
+        # 临时岗位的核准表须匹配带临时标记的完整职务，不能继承正式岗位的定级。
+        return rank if not temporary or TEMPORARY.search(title) else 0
+    if temporary:
+        return 0
     return RANK_NAMES.get(title) or policy_rank(row, org, policy)

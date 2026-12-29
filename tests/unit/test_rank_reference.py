@@ -115,6 +115,32 @@ def test_another_institution_with_the_same_title_does_not_supply_explicit_rank()
     assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 3
 
 
+def test_explicit_rank_can_share_the_standard_institution_prefix():
+    row = employment("星槛市委", "市委副书记", source_quote="任星槛市委副书记（正厅局级）。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 7
+
+
+def test_leading_secondment_clause_qualifies_the_next_appointment():
+    row = employment(ORG, TITLE, source_quote=f"到牒澜县挂职锻炼，任{ORG}{TITLE}。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 0
+    permanent = employment(ORG, TITLE, source_quote=f"结束挂职锻炼，任{ORG}{TITLE}。")
+    assert rank_suggestion(permanent, None, RuntimeSettings().rank_reference) == 4
+
+
+def test_custom_rank_can_specify_exactly_the_temporary_title():
+    reference = json.dumps({ORG: {"挂职副县长": 4, "副县长": 5}})
+    assert rank_suggestion(employment(ORG, "挂职副县长"), None, reference) == 4
+    assert rank_suggestion(employment(ORG, "副县长"), None, reference, action="挂职") == 0
+
+
+def test_verified_special_city_level_takes_priority_over_the_city_default():
+    name = "星槛市人民政府"
+    verified = {"name": name, "admin_level": 8}
+    assert (
+        rank_suggestion(employment(name, "副市长"), verified, RuntimeSettings().rank_reference) == 7
+    )
+
+
 def stage_review(client, draft):
     response = client.post("/api/ingestion/tasks", json={"input_raw_text": f"{PERSON}。{QUOTE}"})
     assert response.status_code == 201, response.text
