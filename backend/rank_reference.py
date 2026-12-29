@@ -58,6 +58,15 @@ DEPARTMENT = re.compile(
     r"人力资源和社会保障|退役军人事务|林业和草原|信访|科技|科学技术"
 )
 INNER_OFFICE_TITLE = re.compile(r"[\u3400-\u9fff]{1,12}处(副?处长)")
+INNER_POST = re.compile(r"(?:(?P<unit>[\u3400-\u9fff]+[处科]))?(?P<deputy>副?)(?P<level>[处科])长")
+CONFIRMED_BODY_TITLES = (
+    (re.compile(r"局$"), DEFAULT_POLICY["positions"]["局"]),
+    (re.compile(r"(?<!办公)厅$"), DEFAULT_POLICY["positions"]["厅"]),
+    (re.compile(r"办公厅$|办公室$"), DEFAULT_POLICY["positions"]["办公室"]),
+    (re.compile(r"党委$|[省市州县区旗乡镇]委$"), DEFAULT_POLICY["positions"]["党委"]),
+    (re.compile(r"处$"), {"principal": ["处长"], "deputy": ["副处长"]}),
+    (re.compile(r"科$"), {"principal": ["科长"], "deputy": ["副科长"]}),
+)
 SCOPE_BY_DIVISION = {
     "省": "省级",
     "自治区": "省级",
@@ -237,6 +246,17 @@ def position_in_class(positions: object, title: str) -> int | None:
     return None
 
 
+def confirmed_inner_rank(title: str, level: int) -> int:
+    post = INNER_POST.fullmatch(title)
+    if not post:
+        return 0
+    unit, deputy, kind = post.group("unit", "deputy", "level")
+    minimum, principal = (7, 5) if kind == "处" else (5, 3)
+    if level < minimum or (unit and not unit.endswith(kind)):
+        return 0
+    return principal - bool(deputy)
+
+
 def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
     raw_name = normalize_short_name(row.get("raw_org_name") or "")
     name = normalize_short_name(org["name"]) if org else raw_name
@@ -262,12 +282,17 @@ def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
             return 0
         confirmed = next(iter(catalog_levels), None)
     if institution is None:
-        if confirmed and row.get("role_type") in {"top_leader", "deputy_leader", "dept_head"}:
-            # 机构级别可核实，但仍要求职务文字清楚指向机构正副职。
+        if not confirmed:
+            return 0
+        for suffix, positions in CONFIRMED_BODY_TITLES:
+            if suffix.search(name) and (offset := position_in_class(positions, title)) is not None:
+                return confirmed - offset
+        if row.get("role_type") in {"top_leader", "deputy_leader", "dept_head"}:
+            # 无法识别单位类别时须有可核实的机构层级和明确的正副职文字。
             offset = position_in_class(CONFIRMED_POSITIONS, title)
             if offset is not None:
                 return max(0, confirmed - offset)
-        return 0
+        return confirmed_inner_rank(title, confirmed)
     scope, category, group, _ = institution
     if category == "厅" and (match := INNER_OFFICE_TITLE.fullmatch(title)):
         title = match[1]
@@ -277,6 +302,8 @@ def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
         offset = position_in_class(DEFAULT_POLICY["positions"][category], title)
         if offset is not None:
             return max(0, confirmed - offset)
+        if inner_rank := confirmed_inner_rank(title, confirmed):
+            return inner_rank
         # 确证层级和常规设置冲突时，不沿用其内设岗位的通用建议。
         if confirmed != default_level:
             return 0

@@ -1,0 +1,366 @@
+import json
+
+import httpx
+import pytest
+
+from backend.ingestion_extract import Extraction
+from backend.rank_reference import rank_suggestion
+from backend.settings import RuntimeSettings
+from scripts import evaluate_ingestion as evaluation
+from scripts.evaluate_ingestion import SYNTHETIC_ENDPOINT, MeteredPace, evaluate, measure
+
+PERSON = "苏棠砾"
+ORG = "陨杉县档案局"
+TITLE = "副局长"
+SOURCE = f"{PERSON}，2013年2月至2016年8月任{ORG}{TITLE}。"
+
+
+def fact(org=ORG, title=TITLE, **fields):
+    return {
+        "org": org,
+        "title": title,
+        "kind": "employment",
+        "start": "2013年2月",
+        "end": "2016年8月",
+        "start_ym": 201302,
+        "end_ym": 201608,
+        "current": False,
+        "group": "a",
+        "rank": 2,
+        "action": None,
+        "principal": None,
+        **fields,
+    }
+
+
+def prediction(org=ORG, title=TITLE, **fields):
+    return {
+        "raw_org_name": org,
+        "title": title,
+        "start_text": "2013年2月",
+        "end_text": "2016年8月",
+        "source_quote": SOURCE,
+        **fields,
+    }
+
+
+def material(rows, source=SOURCE):
+    return {"id": "invented", "name": PERSON, "status": "unknown", "source": source, "rows": rows}
+
+
+def response(*rows):
+    return {"official": {"name": PERSON, "name_quote": PERSON}, "tenures": list(rows)}
+
+
+def test_grounded_boundary_error_does_not_erase_the_other_metrics():
+    case = material([fact()])
+    draft = Extraction.model_validate(response(prediction("档案局")))
+    reference = json.dumps({"档案局": {TITLE: 2}})
+
+    result = measure(case, draft, draft, reference)
+
+    assert result.unsupported == 0
+    assert result.split == 0
+    assert result.dates == 2
+    assert result.groups == result.ranks == 1
+    without_alias = measure(case, draft, draft, RuntimeSettings().rank_reference)
+    assert without_alias.ranks == 0
+
+
+def transport(body):
+    return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
+
+
+def local_settings(**fields):
+    return RuntimeSettings(llm_base_url=SYNTHETIC_ENDPOINT, llm_model="fictional", **fields)
+
+
+def test_extraction_and_legacy_replay_share_title_cleanup_without_model_metadata(
+    monkeypatch, tmp_path
+):
+    raw = response(prediction(title=ORG + TITLE))
+    case = material([fact()])
+    reference = json.dumps({"organizations": [{"name": "仿真机构目录专用标记", "admin_level": 3}]})
+    sent = []
+
+    def reply(_transport, request):
+        assert request.url == httpx.URL(SYNTHETIC_ENDPOINT + "/chat/completions")
+        sent.append(json.loads(request.content)["messages"])
+        return transport(raw)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reply)
+    original = evaluate([case], local_settings(rank_reference=reference), MeteredPace(0), "offline")
+    assert len(sent) == 1
+    assert sent[0][1]["content"] == SOURCE
+    assert "仿真机构目录专用标记" not in sent[0][0]["content"]
+    assert original["final"]["org_title_split"]["correct"] == 1
+    assert original["predictions"][case["id"]]["first"]["tenures"][0]["title"] == ORG + TITLE
+
+    gold_file, previous, replay = [
+        tmp_path / name for name in ("gold.json", "previous.json", "replay.json")
+    ]
+    gold_file.write_text(json.dumps([case]), encoding="utf-8")
+    previous.write_text(
+        json.dumps(
+            {
+                "model": "fictional",
+                "requests": 1,
+                "stop_reason": None,
+                "predictions": {
+                    case["id"]: {"requests": 1, "first": raw, "final": raw, "accepted": True}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(evaluation, "GOLD_FILE", gold_file)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["eval", "--mode", "replay", "--predictions", str(previous), "--output", str(replay)],
+    )
+    assert evaluation.main() == 0
+    report = json.loads(replay.read_text(encoding="utf-8"))
+    assert len(sent) == 1
+    assert report["origin_requests"] == 1
+    assert report["ac11"] == "not-run"
+    assert report["requests"] == 0
+
+
+@pytest.mark.parametrize(
+    ("title", "action", "expected"),
+    [
+        ("副局长", None, 4),
+        ("联络科科长", None, 3),
+        ("联络科副科长", None, 2),
+        ("副局长", "借调", 0),
+        ("联络科科长", "挂职", 0),
+    ],
+)
+def test_confirmed_org_level_and_clear_post_determine_only_regular_ranks(title, action, expected):
+    org = "鸾汀市协调事务局"
+    reference = json.dumps({"organizations": [{"name": org, "admin_level": 5, "node_type": "org"}]})
+    row = {
+        "raw_org_name": org,
+        "title": title,
+        "record_kind": "employment",
+        "source_quote": f"任{org}{title}。",
+        "role_type": "other",
+    }
+    assert rank_suggestion(row, None, reference, action=action) == expected
+    if expected:
+        assert rank_suggestion(row, None, "{}", action=action) == 0
+
+
+def test_eval_catalog_uses_predicted_alias_and_explicit_catalog_takes_precedence(
+    monkeypatch, tmp_path
+):
+    org = "弥苇市协同事务局"
+    alias = "弥苇协同局"
+    case = material(
+        [fact(alias, "副局长", rank=4)], f"{PERSON}，2013年2月至2016年8月任{alias}副局长。"
+    )
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps([case]), encoding="utf-8")
+    catalog = tmp_path / "ingestion_organizations.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "organizations": [
+                    {
+                        "name": org,
+                        "aliases": [alias],
+                        "admin_level": 5,
+                        "node_type": "org",
+                        "scope": "地级",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom = tmp_path / "custom.json"
+    custom.write_text(
+        json.dumps(
+            {
+                "organizations": [
+                    {
+                        "name": org,
+                        "aliases": [alias],
+                        "admin_level": 3,
+                        "node_type": "org",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(evaluation, "GOLD_FILE", gold)
+    argv = ["eval", "--mode", "offline", "--output", str(output)]
+    monkeypatch.setattr("sys.argv", argv)
+    assert evaluation.main() == 0
+    monkeypatch.setattr("sys.argv", [*argv, "--rank-reference", str(custom)])
+    assert evaluation.main() == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["final"]["ranks"]["correct"] == 0
+
+
+def test_dated_offices_align_by_source_and_keep_duplicate_missing_and_wrong_dates_visible():
+    source = (
+        f"{PERSON}，2013年2月至2016年8月任{ORG}副局长、兼任督导室主任；"
+        f"2016年8月至2019年10月任{ORG}局长；2020年3月再任{ORG}副局长。"
+    )
+    case = material(
+        [
+            fact(),
+            fact(title="督导室主任"),
+            fact(
+                title="局长",
+                start="2016年8月",
+                end="2019年10月",
+                start_ym=201608,
+                end_ym=201910,
+                group="b",
+                rank=3,
+            ),
+            fact(start="2020年3月", end=None, start_ym=202003, end_ym=None, group="c"),
+        ],
+        source,
+    )
+    draft = Extraction.model_validate(
+        response(
+            prediction(start_text="2020年3月", end_text=None, source_quote=source),
+            prediction(source_quote=source),
+            prediction(source_quote=source),
+            prediction(title="局长", source_quote=source),
+            prediction(title="研究专员", source_quote=source),
+        )
+    )
+    result = measure(case, draft, None, RuntimeSettings().rank_reference)
+    assert [item["status"] for item in result.activities] == [
+        "matched",
+        "matched",
+        "duplicate",
+        "matched",
+        "hallucinated",
+        "missing",
+    ]
+    assert [item["expected"] for item in result.activities[:4]] == [3, 0, None, 2]
+    assert (
+        result.unsupported == result.evidence_mismatches == result.duplicates == result.missing == 1
+    )
+    assert result.dates == result.groups == result.ranks == 0
+
+
+def test_service_failure_and_empty_output_are_distinct_and_keep_original_denominators(monkeypatch):
+    first = material([fact()])
+    settings = local_settings()
+    replies = iter((transport(response()), httpx.Response(429)))
+
+    def send(_transport, _request):
+        return next(replies)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    result = evaluate(
+        [first, {**first, "id": "second"}, {**first, "id": "third"}],
+        settings,
+        MeteredPace(0),
+        "api",
+    )
+    assert result["requests"] == 2
+    assert result["samples"][0]["final_state"] == "empty"
+    assert result["samples"][1]["final_state"] == "service_error"
+    assert result["samples"][2]["final_state"] == "not_run"
+    assert result["final"]["dates"]["total"] == 6
+    assert result["final"]["schema"]["correct"] == 1
+    assert result["ac11"] == "fail"
+
+
+def test_concurrent_roles_keep_group_scoring_independent_of_title_boundaries():
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，兼任联络科科长。"
+    case = material([fact(rank=3), fact(title="联络科科长", rank=3)], source)
+    draft = Extraction.model_validate(
+        response(
+            prediction("档案局", source_quote=source),
+            prediction(title="联络科科长", source_quote=source, is_concurrent=True),
+        )
+    )
+    reference = json.dumps({"ranks": {"档案局": {TITLE: 2}, ORG: {"联络科科长": 3}}})
+    result = measure(case, draft, draft, reference)
+    assert (result.split, result.dates, result.groups, result.ranks) == (1, 4, 2, 2)
+
+
+def test_unrelated_units_and_roles_in_one_quote_cannot_be_joined():
+    other = "洛榆县水利局"
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长、兼任{other}局长。"
+    case = material([fact(), fact(other, "局长")], source)
+    draft = Extraction.model_validate(response(prediction(other, TITLE, source_quote=source)))
+    result = measure(case, draft, draft, RuntimeSettings().rank_reference)
+    assert result.activities[0]["status"] == "mispaired"
+    assert result.evidence_mismatches == 1
+    assert result.dates == result.split == result.groups == result.ranks == 0
+
+
+def test_same_title_in_two_units_pairs_to_its_own_source_occurrence():
+    other = "洛榆县水利局"
+    first = f"2013年2月至2016年8月任{ORG}副局长"
+    second = f"兼任{other}副局长"
+    source = f"{PERSON}，{first}、{second}。"
+    case = material([fact(), fact(other)], source)
+    draft = Extraction.model_validate(
+        response(
+            prediction(other, source_quote=f"{first}、{second}"),
+            prediction(source_quote=first),
+        )
+    )
+    result = measure(case, draft, draft, RuntimeSettings().rank_reference)
+    assert [item["expected"] for item in result.activities] == [1, 0]
+    assert result.split == result.groups == result.ranks == 2
+
+
+def test_retry_keeps_the_original_evidence_error_and_redacts_fabricated_text(monkeypatch):
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长、2018年7月任{ORG}局长。"
+    case = material(
+        [
+            fact(),
+            fact(
+                title="局长",
+                start="2018年7月",
+                end=None,
+                start_ym=201807,
+                end_ym=None,
+                group="b",
+                rank=3,
+            ),
+        ],
+        source,
+    )
+    bad = response(
+        prediction(source_quote=source),
+        prediction(title="局长", source_quote=source),
+        prediction(title="合成敏感标记", source_quote=source),
+    )
+    good = response(
+        prediction(source_quote=source),
+        prediction(
+            title="局长",
+            start_text="2018年7月",
+            end_text=None,
+            source_quote=source,
+        ),
+    )
+    replies = iter((bad, good))
+
+    def send(_transport, request):
+        assert "合成敏感标记" not in json.loads(request.content)["messages"][0]["content"]
+        return transport(next(replies))
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+    report = evaluate([case], local_settings(), MeteredPace(0), "api")
+    assert report["external_requests"] == 2
+    assert report["correction_requests"] == 1
+    assert report["first"]["hallucinated"] == 1
+    assert report["first"]["evidence_mismatches"] == 1
+    assert report["samples"][0]["first"]["activities"][1]["evidence_issues"] == ["dates"]
+    assert report["final"]["dates"]["correct"] == 4
+    assert "合成敏感标记" not in json.dumps(report, ensure_ascii=False)
