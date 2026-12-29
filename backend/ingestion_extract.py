@@ -17,9 +17,15 @@ OPEN_END = {"至今", "迄今", "现在", "目前"}
 DATE = re.compile(r"(?<!\d)([12]\d{3})(?:\s*[年./-]\s*(\d{1,2})(?:月|(?!\d)))?(?!\d)")
 YEAR_MARK = r"[12]\d{3}(?:\s*年|[./-])"
 LATER = r"(?:其后|后来|随后|此后|之后|以后|继而|接着|然后|后|再|又|并)"
-ACTIVITY_BREAK = re.compile(rf"[。；;\n]|[,，](?=\s*(?:{LATER}|于|自|从|在|至|到)*\s*{YEAR_MARK})")
+# 带卸任动作的日期结束当前任职，不能当作下一职的起始日期切开。
+END_ACTION = r"(?:卸任|离任|离职|免去|免职|辞任|辞去|不再担任|结束任职|退休)"
+END_DATE = rf"{YEAR_MARK}(?:\s*\d{{1,2}}\s*月?)?\s*(?:起\s*)?(?:被\s*)?{END_ACTION}"
+NEXT_ROLE_DATE = rf"(?!{END_DATE}){YEAR_MARK}"
+ACTIVITY_BREAK = re.compile(
+    rf"[。；;\n]|[,，](?=\s*(?:{LATER}|于|自|从|在|至|到)*\s*{NEXT_ROLE_DATE})"
+)
 SUCCESSION = re.compile(
-    rf"{LATER}(?:于|自|从)?\s*(?={YEAR_MARK})"
+    rf"{LATER}(?:于|自|从)?\s*(?={NEXT_ROLE_DATE})"
     rf"|{LATER}(?:改任|调任|转任|升任|出任|担任|就任|任职|任)"
     r"|继任|接任|改任|调任|转任|升任|晋升为"
 )
@@ -133,8 +139,11 @@ def covers_dates(
     current: bool,
 ) -> bool:
     for fragment in activity_fragments(quote, org, title):
-        dates = [date_value(match.group(0)) for match in DATE.finditer(fragment)]
-        known = [value for value in dates if value is not None]
+        known = {
+            value
+            for match in DATE.finditer(fragment)
+            if (value := date_value(match.group(0))) is not None
+        }
 
         def mentions(value: int | None) -> bool:
             return (

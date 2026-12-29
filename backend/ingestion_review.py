@@ -464,4 +464,5 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
 
 
 def review_signature(data: Commit) -> str:
-    return sha256(data.model_dump_json().encode("utf-8")).hexdigest()
+    # 已提供的 null 有清空语义，不能和省略字段合用同一个提交回执。
+    return sha256(data.model_dump_json(exclude_unset=True).encode("utf-8")).hexdigest()

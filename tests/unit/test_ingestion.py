@@ -659,9 +659,13 @@ def test_successor_without_new_date_cannot_inherit_previous_roles_dates(
         assert len(seen) == 2
 
 
+@pytest.mark.parametrize("departure", ["", "，并于2015年3月卸任"])
 @pytest.mark.parametrize("separator", ["，", ""])
-def test_new_date_with_connective_stays_with_successor(instance, offline, separator):
-    raw = f"沈汐如。2012年5月至2015年3月任云笙市财政局副局长{separator}并于2016年升任云笙市财政局局长。"
+def test_new_date_with_connective_stays_with_successor(instance, offline, separator, departure):
+    raw = (
+        f"沈汐如。2012年5月至2015年3月任云笙市财政局副局长{departure}"
+        f"{separator}并于2016年升任云笙市财政局局长。"
+    )
     seen = offline(
         lambda _: reply(
             {
@@ -696,6 +700,68 @@ def test_new_date_with_connective_stays_with_successor(instance, offline, separa
         )
         profile = client.get("/api/officials/" + result["official_id"]).json()
         assert profile["tenures"][0]["raw_start_ym"] == 2016
+
+
+@pytest.mark.parametrize(
+    ("appointment", "departure"),
+    [
+        ("2012年5月", "，并于2015年3月卸任"),
+        ("2012年5月", "并于2015年3月卸任"),
+        ("2012年5月", "，于2015年3月离任"),
+        ("2012年5月", "后于2015年3月被免去局长职务"),
+        ("2012年5月至2015年3月", "，并于2015年3月卸任"),
+    ],
+    ids=["comma-resignation", "resignation", "departure", "removal", "repeated-end-date"],
+)
+def test_explicit_departure_date_survives_extraction_and_review(
+    instance, offline, appointment, departure
+):
+    raw = f"沈汐如。{appointment}任云笙市财政局局长{departure}。"
+    seen = offline(
+        lambda _: reply(
+            {
+                "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_text": "2012年5月",
+                        "end_text": "2015年3月",
+                    }
+                ],
+            }
+        )
+    )
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        ready = details(client, task)
+        response = client.post(
+            TASKS + "/" + task["id"] + "/commit",
+            json={
+                "revision": ready["revision"],
+                "decision": "new",
+                "official": {"name": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_ym": 201205,
+                        "end_ym": 201503,
+                    }
+                ],
+            },
+        )
+        assert (ready["status"], response.status_code) == ("pending_review", 200)
+        assert ready["draft"]["tenures"][0]["end_ym"] == 201503
+        assert len(seen) == 1
+        profile = client.get("/api/officials/" + response.json()["official_id"]).json()
+        (saved,) = profile["tenures"]
+        assert (saved["start_ym"], saved["end_ym"], saved["source_quote"]) == (201205, 201503, raw)
 
 
 def test_existing_principal_changes_only_when_explicitly_confirmed_and_present(instance, offline):
@@ -738,20 +804,34 @@ def test_existing_principal_changes_only_when_explicitly_confirmed_and_present(i
         )
         official_id = result["official_id"]
         current = "/api/officials/" + official_id
-        for submitted, expected in [({}, "宋秋澜"), ({"explicit_principal_name": None}, None)]:
+        omitted = {}
+        cleared = {"explicit_principal_name": None}
+        for submitted, changed, expected in [
+            (omitted, cleared, "宋秋澜"),
+            (cleared, omitted, None),
+        ]:
             followup = post(client, TASKS, {"input_raw_text": raw})
             assert process_next(client.app)
-            post(
-                client,
-                TASKS + "/" + followup["id"] + "/commit",
-                {
-                    "revision": details(client, followup)["revision"],
-                    "decision": "merge",
-                    "official_id": official_id,
-                    "tenures": [{**row, **submitted, "confirm_role_change": True}],
-                },
-            )
-            assert client.get(current).json()["tenures"][0]["explicit_principal_name"] == expected
+            path = TASKS + "/" + followup["id"] + "/commit"
+            body = {
+                "revision": details(client, followup)["revision"],
+                "decision": "merge",
+                "official_id": official_id,
+                "tenures": [{**row, **submitted, "confirm_role_change": True}],
+            }
+            receipt = post(client, path, body)
+            facts = client.get(current).json()
+            assert facts["tenures"][0]["explicit_principal_name"] == expected
+            assert post(client, path, body) == receipt
+
+            changed_principal = {
+                **body,
+                "tenures": [{**row, **changed, "confirm_role_change": True}],
+            }
+            assert client.post(path, json=changed_principal).status_code == 409
+            assert client.post(path, json={**body, "expected_profile": None}).status_code == 409
+            assert client.get(current).json() == facts
+            assert details(client, followup)["revision"] == receipt["revision"]
 
 
 def test_bound_organization_and_existing_role_require_an_explicit_choice(instance, offline):
