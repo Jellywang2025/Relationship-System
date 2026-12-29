@@ -15,7 +15,8 @@ from pydantic import (
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 Text = Annotated[str, StringConstraints(max_length=100_000)]
 Rank = Annotated[int, Field(ge=0, le=11)]
-Names = Annotated[list[Name], Field(max_length=100)]
+NAME_LIST_LIMIT = 100
+Names = Annotated[list[Name], Field(max_length=NAME_LIST_LIMIT)]
 Precision = Literal["month", "year", "unknown"]
 Status = Literal["active", "retired", "transferred", "investigated", "deceased", "unknown"]
 RegionLevel = Literal["country", "province", "city", "county"]
@@ -103,6 +104,11 @@ class ResearchInput(Input):
     business_notes: Text | None = None
     tags: Names = Field(default_factory=list)
     topics: Names = Field(default_factory=list)
+
+
+class ResearchPreconditions(Input):
+    tags: Names | None = None
+    topics: Names | None = None
 
 
 class ArchiveInput(Input):

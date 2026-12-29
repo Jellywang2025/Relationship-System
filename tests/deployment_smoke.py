@@ -179,7 +179,53 @@ def run_smoke(performance: Path | None = None) -> None:
             compose("down", "--volumes", "--rmi", "local")
 
 
+def run_fixed_performance(output: Path) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+    source = git("rev-parse", "HEAD")
+    if git("status", "--porcelain"):
+        raise SystemExit("性能验收需要已提交的干净工作树")
+    if output.exists():
+        raise SystemExit("统计文件已存在，请指定新的路径")
+    if not output.parent.is_dir():
+        raise SystemExit("统计文件所在目录不存在")
+    result = 1
+    try:
+        run_smoke(output)
+        if git("rev-parse", "HEAD") != source or git("status", "--porcelain"):
+            raise SystemExit("性能验收期间候选源码发生变化")
+        result = 0
+    except KeyboardInterrupt:
+        result = 130
+        raise SystemExit(result) from None
+    finally:
+        data = (
+            json.loads(output.read_text(encoding="utf-8"))
+            if output.exists()
+            else {
+                "scenarios": {},
+            }
+        )
+        data["execution"] = {
+            "source_sha": source,
+            "command": [
+                "python",
+                "-m",
+                "tests.deployment_smoke",
+                "--performance-json",
+                output.name,
+            ],
+            "exit_code": result,
+        }
+        output.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--performance-json", type=Path)
-    run_smoke(parser.parse_args().performance_json)
+    arguments = parser.parse_args()
+    if arguments.performance_json is None:
+        run_smoke()
+    else:
+        run_fixed_performance(arguments.performance_json)

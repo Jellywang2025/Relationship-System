@@ -21,6 +21,7 @@ from backend.records_models import (
     Name,
     NoteInput,
     ResearchInput,
+    ResearchPreconditions,
     new_id,
     now,
     parse,
@@ -95,12 +96,13 @@ def get_official(request: Request, identifier: str):
 def change_official(request: Request, identifier: str, payload: dict):
     with write_db(request) as conn:
         previous = official_row(conn, identifier)
+        expected = parse(ResearchPreconditions, payload.pop("expected_research", {}))
         public, private = split_profile(payload)
         if public:
             write_profile(conn, identifier, public, existing=previous)
             facts_changed(conn, {identifier})
         if private:
-            write_research(conn, identifier, private)
+            write_research(conn, identifier, private, expected=expected)
         return detail(conn, identifier)
 
 

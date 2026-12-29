@@ -30,6 +30,19 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   await page.getByRole("button", { name: "添加履历" }).click();
   await expect(page.getByText("合成档案员", { exact: true })).toBeVisible();
   const profile = new URL(page.url()).pathname;
+  await page.getByText("合成档案员", { exact: true }).click();
+  const editor = page.locator("details.tenure-item").filter({ hasText: "合成档案员" });
+  await page.getByText("维护任期组", { exact: true }).click();
+  await page.getByText("新建任期组", { exact: true }).click();
+  await page.getByLabel("任期组名称").fill("首段人工任期");
+  await page.getByLabel("人工修正级别").selectOption("7");
+  await page.getByRole("checkbox", { name: /合成档案员/ }).check();
+  await page.getByRole("button", { name: "建立分组" }).click();
+  await expect(page.locator(".dossier-heading")).toContainText("正厅级");
+  await editor.getByLabel("职务或学习内容").fill("合成档案主任");
+  await editor.getByRole("button", { name: "保存履历" }).click();
+  await expect(page.getByText("合成档案主任", { exact: true })).toBeVisible();
+  await expect.soft(page.locator(".dossier-heading")).toContainText("正厅级");
 
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
@@ -45,6 +58,8 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (process.env.APP_E2E_SCREENSHOTS)
       await phone.screenshot({ path: testInfo.outputPath("records-mobile.png"), fullPage: true });
+    await phone.getByRole("button", { name: "私有研判" }).click();
+    await expect(phone.getByLabel("专题（逗号分隔）")).toHaveValue("");
 
     await page.getByRole("button", { name: "私有研判" }).click();
     await expect(page.getByRole("paragraph").filter({ hasText: "移动端合成研判证据" })).toBeVisible();
@@ -58,10 +73,17 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await page.getByLabel("专题名称").fill("合成核验专题");
     await page.getByRole("button", { name: "加入专题", exact: true }).click();
     await expect(page.getByText("已加入专题")).toBeVisible();
+    await phone.getByLabel("家族与亲属备注").fill("手机端新增独立备注");
+    await phone.getByRole("button", { name: "保存研判备注" }).click();
+    await expect(phone.getByText("已保存", { exact: true })).toBeVisible();
+    await phone.reload();
+    await phone.getByRole("button", { name: "私有研判" }).click();
+    await expect.soft(phone.getByLabel("专题（逗号分隔）")).toHaveValue("合成核验专题");
     if (process.env.APP_E2E_SCREENSHOTS)
       await page.screenshot({ path: testInfo.outputPath("timeline-desktop.png"), fullPage: true });
 
     await page.getByLabel("全局搜索").fill("移动端合成研判证据");
+    await expect(page.getByRole("region", { name: "全局搜索结果" }).getByRole("link", { name: "演练人物甲" })).toBeVisible();
     await page.getByRole("button", { name: "搜索", exact: true }).click();
     await expect(page.getByRole("link", { name: "演练人物甲" })).toBeVisible();
     await expect(page.getByText(/合成核验专题/)).toBeVisible();

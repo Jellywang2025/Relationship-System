@@ -13,6 +13,7 @@ from backend.records_models import (
     ArchiveInput,
     OfficialInput,
     ResearchInput,
+    ResearchPreconditions,
     TenureInput,
     current_month,
     new_id,
@@ -55,7 +56,12 @@ def refresh_groups(conn: sqlite3.Connection, official_id: str) -> None:
         UPDATE tenure_groups AS g SET (start_ym,end_ym,is_current,max_rank_level,primary_region_id)=(
             SELECT min(t.start_ym),
                CASE WHEN count(t.end_ym)=count(*) THEN max(t.end_ym) END,
-               max(t.is_current), coalesce(g.rank_override, max(t.rank_level)),
+               max(t.is_current),
+               coalesce(
+                 CASE WHEN count(CASE WHEN t.record_kind='employment' THEN 1 END)>0
+                      THEN coalesce(g.rank_override, max(CASE WHEN t.record_kind='employment' THEN t.rank_level END))
+                 END, 0
+               ),
                CASE WHEN count(DISTINCT coalesce(n.region_id,
                    CASE WHEN n.node_type='region' THEN n.id END))=1
                THEN min(coalesce(n.region_id, CASE WHEN n.node_type='region' THEN n.id END)) END
@@ -68,7 +74,7 @@ def refresh_groups(conn: sqlite3.Connection, official_id: str) -> None:
     conn.execute(
         """
         UPDATE officials SET highest_rank_level=coalesce((
-            SELECT max(coalesce(g.rank_override, t.rank_level))
+            SELECT max(coalesce(g.max_rank_level, t.rank_level))
             FROM tenures t LEFT JOIN tenure_groups g ON t.tenure_group_id=g.id
             WHERE t.official_id=? AND t.record_kind='employment'
         ),0) WHERE id=?
@@ -128,11 +134,22 @@ def write_profile(
     save(conn, "officials", identifier, values, update=existing is not None)
 
 
-def write_research(conn: sqlite3.Connection, identifier: str, changes: dict) -> None:
+def write_research(
+    conn: sqlite3.Connection,
+    identifier: str,
+    changes: dict,
+    *,
+    expected: ResearchPreconditions | None = None,
+) -> None:
     row = conn.execute(
         "SELECT * FROM official_research WHERE official_id=?", (identifier,)
     ).fetchone()
     values = {k: v for k, v in wire(row).items() if k != "official_id"} if row else {}
+    if expected and any(
+        values.get(key, []) != baseline
+        for key, baseline in expected.model_dump(exclude_none=True).items()
+    ):
+        raise HTTPException(409, "标签或专题已被修改，请重新读取研判备注")
     data = parse(ResearchInput, {**values, **changes})
     save(
         conn,
@@ -313,8 +330,25 @@ def apply_facts(conn: sqlite3.Connection, *, official_id: str | None, facts: dic
             )
             if group["is_manual"]:
                 payload.pop("tenure_group_id", None)
-        if source_doc_id and previous is None:
+        old_quote = previous["source_quote"] if previous else None
+        quote = payload.get("source_quote", old_quote)
+        if quote is not None and not isinstance(quote, str):
+            raise HTTPException(422, "原文摘录格式不正确")
+        quote_changed = quote != old_quote
+        if source_doc_id and (previous is None or quote_changed):
             payload.setdefault("source_doc_id", source_doc_id)
+        if quote and (quote_changed or "source_doc_id" in payload):
+            reference = payload.get("source_doc_id")
+            if not reference:
+                raise HTTPException(422, "审核原文摘录需要指定来源")
+            document = one(
+                conn,
+                "SELECT raw_text FROM source_documents WHERE id=? AND official_id=?",
+                (reference, identifier),
+                "原始资料不存在",
+            )
+            if quote not in document["raw_text"]:
+                raise HTTPException(422, "原文摘录与指定来源不匹配")
         write_tenure(conn, identifier, tenure_id or new_id(), payload, existing=previous)
     facts_changed(conn, {identifier})
     return identifier

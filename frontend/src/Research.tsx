@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { requestJson } from "./api";
 import {
   type Archive, type Items, type Person, type Profile, type Relation, directions, field, label,
   listField, Loading, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
@@ -81,28 +83,55 @@ function RelationEditor({ official, relation, people, refresh }: {
   </details>;
 }
 
+function ResearchEditor({ path, profile, refresh }: { path: string; profile: Profile; refresh: () => void }) {
+  const action = useAction();
+  const [baseline, setBaseline] = useState(profile);
+  const [revision, setRevision] = useState(0);
+  function accept(current: Profile) {
+    setBaseline(current);
+    setRevision((value) => value + 1);
+    refresh();
+  }
+  return <section className="panel stack records-panel"><h2>档案私有备注</h2>
+    {action.message}
+    <RecordForm key={revision} button="保存研判备注" busy={action.busy} submit={(data) => void action.run(async () => {
+      const expected: { tags?: string[]; topics?: string[] } = {};
+      const values: Partial<Pick<Profile, "tags" | "topics" | "family_notes" | "business_notes">> = {};
+      for (const key of ["tags", "topics"] as const) {
+        const value = listField(data, key);
+        if (JSON.stringify(value) !== JSON.stringify(baseline[key])) {
+          values[key] = value;
+          expected[key] = baseline[key];
+        }
+      }
+      const family = nullable(data, "family");
+      const business = nullable(data, "business");
+      if (family !== baseline.family_notes) values.family_notes = family;
+      if (business !== baseline.business_notes) values.business_notes = business;
+      const current = Object.keys(values).length
+        ? await saveRecord<Profile>(path, { ...values, expected_research: expected }, "PATCH")
+        : await requestJson<Profile>(path);
+      accept(current);
+    })}>
+      <label>标签（逗号分隔）<input name="tags" defaultValue={baseline.tags.join("，")} /></label>
+      <label>专题（逗号分隔）<input name="topics" defaultValue={baseline.topics.join("，")} /></label>
+      <label>家族与亲属备注<textarea name="family" rows={3} maxLength={100000} defaultValue={baseline.family_notes ?? ""} /></label>
+      <label>关联企业与商界备注<textarea name="business" rows={3} maxLength={100000} defaultValue={baseline.business_notes ?? ""} /></label>
+    </RecordForm>
+    <button className="button secondary record-add" type="button" disabled={action.busy}
+      onClick={() => void action.run(async () => accept(await requestJson<Profile>(path)), "已重新读取研判备注")}>
+      重新读取研判备注
+    </button>
+  </section>;
+}
+
 export function Research({ profile, refresh }: { profile: Profile; refresh: () => void }) {
   const path = `/api/officials/${profile.id}`;
   const notes = useLoad<Items<Note>>(path + "/notes");
   const relations = useLoad<Items<Relation>>(`/api/manual-relations?official_id=${profile.id}`);
   const people = useLoad<Items<Person>>("/api/officials");
-  const action = useAction();
   return <div className="stack">
-    <section className="panel stack records-panel"><h2>档案私有备注</h2>
-      {action.message}
-      <RecordForm button="保存研判备注" busy={action.busy} submit={(data) => void action.run(async () => {
-        await saveRecord(path, {
-          tags: listField(data, "tags"), topics: listField(data, "topics"),
-          family_notes: nullable(data, "family"), business_notes: nullable(data, "business"),
-        }, "PATCH");
-        refresh();
-      })}>
-        <label>标签（逗号分隔）<input name="tags" defaultValue={profile.tags.join("，")} /></label>
-        <label>专题（逗号分隔）<input name="topics" defaultValue={profile.topics.join("，")} /></label>
-        <label>家族与亲属备注<textarea name="family" rows={3} maxLength={100000} defaultValue={profile.family_notes ?? ""} /></label>
-        <label>关联企业与商界备注<textarea name="business" rows={3} maxLength={100000} defaultValue={profile.business_notes ?? ""} /></label>
-      </RecordForm>
-    </section>
+    <ResearchEditor path={path} profile={profile} refresh={refresh} />
     <section className="panel stack records-panel"><h2>人工关系</h2>
       <Loading busy={people.busy || relations.busy} error={people.error || relations.error} />
       {people.data && relations.data && <>

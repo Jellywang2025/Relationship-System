@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from backend.db import read_db, write_db
 from backend.record_store import SCOPE, affected_officials, delete, one, save
 from backend.records import facts_changed, region_ref
-from backend.records_models import MergeInput, OrgInput, new_id, parse
+from backend.records_models import NAME_LIST_LIMIT, MergeInput, OrgInput, new_id, parse
 
 router = APIRouter(prefix="/api/orgs")
 REGION_LEVELS = ("country", "province", "city", "county")
@@ -170,6 +170,11 @@ def merge_org(request: Request, identifier: str, data: MergeInput):
         source_group, target_group = source["lineage_group_id"], target["lineage_group_id"]
         if source_group and target_group and source_group != target_group:
             raise HTTPException(409, "请先核对两个节点的历史沿革组")
+        aliases = set(source["aliases"]) | set(target["aliases"])
+        if source["name"] != target["name"]:
+            aliases.add(source["name"])
+        if len(aliases) > NAME_LIST_LIMIT:
+            raise HTTPException(409, "合并后的别名超过上限，请先整理别名")
         seeds = lineage_seeds(conn, source_group, target_group) | {identifier, keep}
         affected = affected_officials(conn, seeds)
         for table, column in (

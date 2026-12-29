@@ -211,6 +211,14 @@ img, svg { vertical-align: middle; }
   border: 0; border-radius: 6px; color: var(--teal); background: transparent;
 }
 .global-search button:focus-visible { outline-color: var(--teal); outline-offset: -4px; }
+.global-search-results {
+  position: absolute; inset: calc(100% + 4px) 0 auto; z-index: 3;
+  padding: 6px; color: var(--ink); background: var(--paper); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: 0 8px 24px #142f3329; overflow-wrap: anywhere;
+}
+.global-search-results a, .global-search-results p { display: block; padding: 8px; }
+.global-search-results a:hover { background: var(--mint); }
+.global-search-results small { display: block; color: var(--muted); }
 .library-navigation { margin-bottom: 24px; }
 .records-panel h2 { font-size: 1.14rem; }
 .records-panel h3 { font-size: .92rem; margin: 8px 0; }

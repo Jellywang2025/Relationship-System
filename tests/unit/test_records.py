@@ -201,12 +201,9 @@ def test_archive_and_private_data_restore_and_previous_schema_migrates(instance,
         assert old["start_ym"] == 201501
         assert old["raw_start_ym"] == 201500
         assert old["end_precision"] == "month"
-        assert (
-            client.patch(
-                f"/api{path}/sources/{source['id']}", json={"raw_text": "替换"}
-            ).status_code
-            in {404, 405}
-        )
+        assert client.patch(
+            f"/api{path}/sources/{source['id']}", json={"raw_text": "替换"}
+        ).status_code in {404, 405}
         note = post(client, f"{path}/notes", content_md="    备份私记\n")
         for topic in ("已确认", "待讨论", "待讨论"):
             assert client.post(f"/api{path}/topics", json={"topic": topic}).status_code == 200
@@ -242,3 +239,115 @@ def test_archive_and_private_data_restore_and_previous_schema_migrates(instance,
         assert instance.login(client).is_success
         assert client.get("/api/officials").json() == {"items": []}
         post(client, "/officials", name="迁移后档案")
+
+
+def test_research_rejects_stale_topic_replacement_without_touching_other_fields(instance):
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        person = post(client, "/officials", name="专题演练", topics=["旧专题"])
+        path = f"/api/officials/{person['id']}"
+        assert client.post(path + "/topics", json={"topic": "后来加入"}).is_success
+        result = client.patch(
+            path,
+            json={
+                "topics": ["另一专题"],
+                "family_notes": "不应落库",
+                "expected_research": {"topics": ["旧专题"]},
+            },
+        )
+        assert result.status_code == 409, result.text
+        saved = client.patch(path, json={"family_notes": "独立修改"}).json()
+        assert saved["topics"] == ["旧专题", "后来加入"]
+        assert saved["family_notes"] == "独立修改"
+        updated = client.patch(
+            path,
+            json={
+                "topics": ["已复核"],
+                "expected_research": {"topics": saved["topics"]},
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["topics"] == ["已复核"]
+
+
+def test_reviewed_quote_follows_its_new_archived_source(instance):
+    from backend.records import apply_facts
+
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        person = post(client, "/officials", name="来源演练")
+        path = f"/officials/{person['id']}"
+        older = post(client, f"{path}/sources", raw_text="第一份资料记载甲职务。")
+        newer = post(client, f"{path}/sources", raw_text="第二份资料记载乙职务。")
+        db = client.app.state.database
+        with db.write() as conn:
+            apply_facts(
+                conn,
+                official_id=person["id"],
+                facts={
+                    "source_doc_id": older["id"],
+                    "tenures": [{"title": "演练职务", "source_quote": "甲职务"}],
+                },
+            )
+        old = client.get(f"/api{path}/tenures").json()["items"][0]
+        with db.write() as conn:
+            apply_facts(
+                conn,
+                official_id=person["id"],
+                facts={
+                    "source_doc_id": newer["id"],
+                    "tenures": [{"id": old["id"], "source_quote": "乙职务"}],
+                },
+            )
+        revised = client.get(f"/api{path}/tenures/{old['id']}").json()
+        assert revised["source_doc_id"] == newer["id"]
+        assert revised["source_quote"] == "乙职务"
+        with pytest.raises(HTTPException, match="原文摘录"), db.write() as conn:
+            apply_facts(
+                conn,
+                official_id=person["id"],
+                facts={
+                    "source_doc_id": older["id"],
+                    "tenures": [{"id": old["id"], "source_quote": "不存在的摘录"}],
+                },
+            )
+        assert client.get(f"/api{path}/tenures/{old['id']}").json() == revised
+
+
+def test_training_rank_does_not_change_employment_group_or_search_rank(instance):
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        person = post(client, "/officials", name="计级演练")
+        path = f"/officials/{person['id']}"
+        job = post(client, f"{path}/tenures", title="工作经历", rank_level=4)
+        study = post(
+            client, f"{path}/tenures", title="培训经历", record_kind="training", rank_level=8
+        )
+        group = post(client, f"{path}/tenure-groups", tenure_ids=[job["id"], study["id"]])
+        assert group["max_rank_level"] == 4
+        assert client.get(f"/api{path}").json()["highest_rank_level"] == 4
+        assert client.get("/api/search", params={"min_rank": 8}).json() == {"items": []}
+        result = client.patch(f"/api{path}/tenure-groups/{group['id']}", json={"rank_override": 7})
+        assert result.json()["max_rank_level"] == 7
+        assert client.get(f"/api{path}").json()["highest_rank_level"] == 7
+        assert (
+            client.get("/api/search", params={"min_rank": 7}).json()["items"][0]["id"]
+            == person["id"]
+        )
+
+
+def test_merge_rejects_alias_overflow_atomically(instance):
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        keep = post(
+            client,
+            "/orgs",
+            name="保留机构",
+            node_type="org",
+            aliases=[f"别名{n}" for n in range(100)],
+        )
+        source = post(client, "/orgs", name="超限来源", node_type="org", aliases=["来源别名"])
+        response = client.post(f"/api/orgs/{source['id']}/merge", json={"target_id": keep["id"]})
+        assert response.status_code == 409
+        assert client.get(f"/api/orgs/{source['id']}").json() == source
+        assert client.get(f"/api/orgs/{keep['id']}").json() == keep

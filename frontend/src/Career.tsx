@@ -9,6 +9,7 @@ function TenureForm({ path, tenure, orgs, groups, sources, onSaved }: {
 }) {
   const action = useAction();
   const [current, setCurrent] = useState(tenure?.is_current ?? false);
+  const [groupSelection, setGroupSelection] = useState<string | null>(null);
   const originalStart = tenure?.start_ym ? dateLabel(tenure.start_ym, tenure.start_precision) : "";
   const originalEnd = tenure?.end_ym ? dateLabel(tenure.end_ym, tenure.end_precision) : "";
   return <div className="stack">{action.message}
@@ -23,10 +24,11 @@ function TenureForm({ path, tenure, orgs, groups, sources, onSaved }: {
           explicit_principal_name: nullable(data, "principal"), raw_date_text: nullable(data, "rawDate"),
           is_concurrent: data.has("concurrent"), is_acting: data.has("acting"),
           source_quote: nullable(data, "quote"), source_doc_id: nullable(data, "source"),
-          tenure_group_id: nullable(data, "group"),
+          ...(!tenure || groupSelection !== null ? { tenure_group_id: groupSelection || null } : {}),
         };
         await saveRecord(tenure ? path + "/" + tenure.id : path, fields, tenure ? "PATCH" : "POST");
         if (!tenure) { form.reset(); setCurrent(false); }
+        setGroupSelection(null);
         onSaved();
       })}>
       <label>职务或学习内容<input name="title" required maxLength={256} defaultValue={tenure?.title} /></label>
@@ -43,7 +45,8 @@ function TenureForm({ path, tenure, orgs, groups, sources, onSaved }: {
       </select></label>
       <label>职务角色<select name="role" defaultValue={tenure?.role_type ?? "other"}><Options values={roles} /></select></label>
       <label>原文明示服务对象<input name="principal" maxLength={256} defaultValue={tenure?.explicit_principal_name ?? ""} /></label>
-      <label>任期组<select name="group" defaultValue={tenure?.tenure_group_id ?? ""}>
+      <label>任期组<select name="group" value={groupSelection ?? tenure?.tenure_group_id ?? ""}
+        onChange={(event) => setGroupSelection(event.target.value)}>
         <option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>
           {group.label ?? `任期组 · ${ranks[group.max_rank_level]}`}
         </option>)}

@@ -2,8 +2,9 @@ import {
   Archive, ArrowRight, Building2, CircleUserRound, Clock3, DatabaseBackup, GitFork,
   KeyRound, LogOut, Search, Settings2, UsersRound,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
+import { type Items, type Person, useLoad } from "./recordUi";
 
 const navigation = [
   { path: "/settings", label: "模型与采集", icon: Settings2 },
@@ -25,6 +26,37 @@ export function Brand({ light = false }: { light?: boolean }) {
   );
 }
 
+function GlobalSearch() {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const search = query.trim() ? new URLSearchParams({ q: query.trim() }).toString() : "";
+  const suggestions = useLoad<Items<Person>>(open && search ? "/api/search?" + search : null, 175);
+  return <div className="global-search" onFocus={() => setOpen(true)} onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}>
+    <form role="search" onSubmit={(event) => {
+      event.preventDefault();
+      setOpen(false);
+      navigate({ pathname: "/", search });
+    }}>
+      <input type="search" name="q" placeholder="全局搜索" aria-label="全局搜索" maxLength={256}
+        value={query} onChange={(event) => { setQuery(event.target.value); setOpen(true); }} />
+      <button type="submit" aria-label="搜索"><Search size={18} aria-hidden="true" /></button>
+    </form>
+    {open && search && (suggestions.busy || suggestions.error || suggestions.data) &&
+      <section className="global-search-results" aria-label="全局搜索结果">
+        {suggestions.busy && <p role="status">正在搜索…</p>}
+        {suggestions.error && <Feedback error={suggestions.error} />}
+        {suggestions.data?.items.length === 0 && <p>没有符合条件的人物。</p>}
+        {suggestions.data?.items.slice(0, 5).map((person) => <Link to={`/officials/${person.id}`}
+          key={person.id} onClick={() => setOpen(false)}>
+          {person.name}{person.current_title && <small>{person.current_title}</small>}
+        </Link>)}
+      </section>}
+  </div>;
+}
+
 export function Workspace({
   username, logout, children,
 }: {
@@ -32,20 +64,12 @@ export function Workspace({
   logout: () => void;
   children: ReactNode;
 }) {
-  const navigate = useNavigate();
   return (
     <div className="workspace">
       <a className="skip-link" href="#main">跳到主要内容</a>
       <header className="topbar">
         <Link to="/" aria-label="脉络 · 首页"><Brand light /></Link>
-        <form role="search" className="global-search" onSubmit={(event) => {
-          event.preventDefault();
-          const q = String(new FormData(event.currentTarget).get("q") ?? "").trim();
-          navigate(q ? { pathname: "/", search: new URLSearchParams({ q }).toString() } : "/");
-        }}>
-          <input type="search" name="q" placeholder="全局搜索" aria-label="全局搜索" maxLength={256} />
-          <button type="submit" aria-label="搜索"><Search size={18} aria-hidden="true" /></button>
-        </form>
+        <GlobalSearch />
         <div className="account">
           <span className="account-name" title={username}>
             <CircleUserRound size={18} aria-hidden="true" /><span>{username}</span>
