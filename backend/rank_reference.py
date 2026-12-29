@@ -58,6 +58,15 @@ DEPARTMENT = re.compile(
     r"人力资源和社会保障|退役军人事务|林业和草原|信访|科技|科学技术"
 )
 INNER_OFFICE_TITLE = re.compile(r"[\u3400-\u9fff]{1,12}处(副?处长)")
+INNER_POST = re.compile(r"(?:(?P<unit>[\u3400-\u9fff]+[处科]))?(?P<deputy>副?)(?P<level>[处科])长")
+CONFIRMED_BODY_TITLES = (
+    (re.compile(r"局$"), DEFAULT_POLICY["positions"]["局"]),
+    (re.compile(r"(?<!办公)厅$"), DEFAULT_POLICY["positions"]["厅"]),
+    (re.compile(r"办公厅$|办公室$"), DEFAULT_POLICY["positions"]["办公室"]),
+    (re.compile(r"党委$|[省市州县区旗乡镇]委$"), DEFAULT_POLICY["positions"]["党委"]),
+    (re.compile(r"处$"), {"principal": ["处长"], "deputy": ["副处长"]}),
+    (re.compile(r"科$"), {"principal": ["科长"], "deputy": ["副科长"]}),
+)
 SCOPE_BY_DIVISION = {
     "省": "省级",
     "自治区": "省级",
@@ -237,6 +246,17 @@ def position_in_class(positions: object, title: str) -> int | None:
     return None
 
 
+def confirmed_inner_rank(title: str, level: int) -> int:
+    post = INNER_POST.fullmatch(title)
+    if not post:
+        return 0
+    unit, deputy, kind = post.group("unit", "deputy", "level")
+    minimum, principal = (7, 5) if kind == "处" else (5, 3)
+    if level < minimum or (unit and not unit.endswith(kind)):
+        return 0
+    return principal - bool(deputy)
+
+
 def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
     raw_name = normalize_short_name(row.get("raw_org_name") or "")
     name = normalize_short_name(org["name"]) if org else raw_name
@@ -262,12 +282,17 @@ def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
             return 0
         confirmed = next(iter(catalog_levels), None)
     if institution is None:
-        if confirmed and row.get("role_type") in {"top_leader", "deputy_leader", "dept_head"}:
-            # 机构级别可核实，但仍要求职务文字清楚指向机构正副职。
+        if not confirmed:
+            return 0
+        for suffix, positions in CONFIRMED_BODY_TITLES:
+            if suffix.search(name) and (offset := position_in_class(positions, title)) is not None:
+                return confirmed - offset
+        if row.get("role_type") in {"top_leader", "deputy_leader", "dept_head"}:
+            # 无法识别单位类别时须有可核实的机构层级和明确的正副职文字。
             offset = position_in_class(CONFIRMED_POSITIONS, title)
             if offset is not None:
                 return max(0, confirmed - offset)
-        return 0
+        return confirmed_inner_rank(title, confirmed)
     scope, category, group, _ = institution
     if category == "厅" and (match := INNER_OFFICE_TITLE.fullmatch(title)):
         title = match[1]
@@ -279,25 +304,51 @@ def policy_rank(row: dict, org: dict | None, reference: dict) -> int:
             return max(0, confirmed - offset)
         # 确证层级和常规设置冲突时，不沿用其内设岗位的通用建议。
         if confirmed != default_level:
-            return 0
+            return confirmed_inner_rank(title, confirmed)
 
+    inner_rank = confirmed_inner_rank(title, confirmed) if confirmed else 0
     levels = reference.get("scope_levels")
     categories = reference.get("positions")
     if not isinstance(levels, dict) or not isinstance(categories, dict):
-        return 0
+        return inner_rank
     scope_levels = levels.get(scope)
     positions = categories.get(category)
     if not isinstance(scope_levels, dict) or not isinstance(positions, dict):
-        return 0
+        return inner_rank
     level = rank_value(scope_levels.get(group))
     if not level:
-        return 0
+        return inner_rank
     offset = position_in_class(positions, title)
     if offset is not None:
         return max(0, level - offset)
     other = positions.get("other")
     roles = other.get(scope) if isinstance(other, dict) else None
-    return (rank_value(roles.get(title)) or 0) if isinstance(roles, dict) else 0
+    configured = rank_value(roles.get(title)) if isinstance(roles, dict) else None
+    return inner_rank if configured is None else configured
+
+
+def rank_quote(row: dict) -> str | None:
+    """同名岗位重复出现时，独立职级证据须属于预测日期上下文。"""
+    # 抽取流程依赖设置中的定级配置，运行时复用同一套证据规则。
+    from backend.ingestion_extract import activity_spans, appointment_mentions, dates_at_appointment
+
+    quote = row.get("source_quote") or ""
+    org, title = row.get("raw_org_name"), row["title"]
+    mentions = [
+        mention
+        for _, fragment in activity_spans(quote)
+        for mention in appointment_mentions(fragment, org, title)
+    ]
+    if len(mentions) <= 1 and quote.count(title) <= 1:
+        return quote
+    candidates = [
+        mention.text
+        for mention in mentions
+        if dates_at_appointment(
+            mention, row.get("start_ym"), row.get("end_ym"), row.get("is_current", False)
+        )
+    ]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def rank_suggestion(
@@ -311,22 +362,28 @@ def rank_suggestion(
     if row["record_kind"] != "employment":
         return 0
     title = row["title"]
-    explicit = explicit_ranks(title, row.get("source_quote") or "", row.get("raw_org_name") or "")
+    quote = rank_quote(row)
+    explicit = explicit_ranks(title, quote or "", row.get("raw_org_name") or "")
     if explicit:
         return next(iter(explicit)) if len(explicit) == 1 else 0
-    temporary = temporary_appointment(row, action)
+    temporary = temporary_appointment(
+        {**row, "source_quote": quote} if quote is not None else row, action
+    )
     if ambiguous:
         return 0 if temporary else RANK_NAMES.get(title, 0)
 
     policy = read_reference(reference)
+    ranks = policy.get("ranks")
+    ranks = ranks if isinstance(ranks, dict) else policy
     if org is None:
+        raw_roles = ranks.get(row.get("raw_org_name"))
+        if isinstance(raw_roles, dict) and (rank := rank_value(raw_roles.get(title))) is not None:
+            return rank if not temporary or TEMPORARY.search(title) else 0
         matches = reference_organizations(policy, row.get("raw_org_name") or "")
         if len(matches) > 1:
             return 0 if temporary else RANK_NAMES.get(title, 0)
         if matches:
             org = matches[0]
-    ranks = policy.get("ranks")
-    ranks = ranks if isinstance(ranks, dict) else policy
     name = org["name"] if org else row.get("raw_org_name")
     roles = ranks.get(name)
     if isinstance(roles, dict) and (rank := rank_value(roles.get(title))) is not None:
