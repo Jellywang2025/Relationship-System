@@ -50,22 +50,14 @@ export function Login({ signedIn, notice }: { signedIn: (user: User) => void; no
   return (
     <main className="login">
       <section className="login-cover" aria-label="脉络">
-        <Brand light />
+        <Brand />
         <div className="cover-copy">
           <h1>公务员履历<br />时空关联知识库</h1>
-          <span className="cover-rule" />
-        </div>
-        <div className="cover-art" aria-hidden="true">
-          <span className="map-ring outer" /><span className="map-ring inner" />
-          <span className="map-line line-one" /><span className="map-line line-two" />
-          <span className="map-line line-three" />
-          <i className="map-node node-one" /><i className="map-node node-two" />
-          <i className="map-node node-three" /><i className="map-node node-four" />
         </div>
         <span className="cover-lock"><ShieldCheck size={18} aria-hidden="true" /> 私有工作空间</span>
       </section>
       <section className="login-pane">
-        <form onSubmit={submit} className="login-form">
+        <form onSubmit={submit} className="panel login-form">
           <h2>登录脉络</h2>
           <p className="muted">使用管理员账号进入知识库。</p>
           <Feedback error={error} status={notice} />

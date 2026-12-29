@@ -23,7 +23,7 @@ export function QuickNote({ path, refresh }: { path: string; refresh?: () => voi
       form.reset();
       refresh?.();
     }, "已记一笔")}>
-      <label>记一笔<textarea name="note" rows={2} maxLength={100000} required placeholder="写下私有研判" /></label>
+      <label>记一笔<textarea id="quick-note-input" name="note" rows={1} maxLength={100000} required placeholder="写下私有研判" /></label>
     </RecordForm>
   </section>;
 }
@@ -144,8 +144,7 @@ export function Research({ profile, refresh }: { profile: Profile; refresh: () =
   const notes = useLoad<Items<Note>>(path + "/notes");
   const relations = useLoad<Items<Relation>>(`/api/manual-relations?official_id=${profile.id}`);
   const people = useLoad<Items<Person>>("/api/officials");
-  return <div className="stack">
-    <ResearchEditor path={path} profile={profile} refresh={refresh} />
+  return <div className="stack research-layout">
     <section className="panel stack records-panel"><h2>人工关系</h2>
       <Loading busy={people.busy || relations.busy} error={people.error || relations.error} />
       {people.data && relations.data && <>
@@ -164,6 +163,7 @@ export function Research({ profile, refresh }: { profile: Profile; refresh: () =
         <EditNote path={path + "/notes/" + note.id} note={note} refresh={notes.refresh} />
       </li>)}</ul>
     </section>
+    <ResearchEditor path={path} profile={profile} refresh={refresh} />
     <QuickNote path={path} refresh={notes.refresh} />
   </div>;
 }

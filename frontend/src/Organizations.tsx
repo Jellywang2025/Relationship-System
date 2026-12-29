@@ -1,6 +1,7 @@
+import { Building2, ChevronDown, ChevronRight, Folder, GitMerge, Plus, Search } from "lucide-react";
 import { useState } from "react";
 import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, editPatch, field,
-  nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label } from "./recordUi";
+  nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label, ranks } from "./recordUi";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
   school: "高校与党校", soe_or_other: "国企与事业单位" };
@@ -9,7 +10,9 @@ const categories = { party_committee: "党委", government: "政府", hub_office
   org_dept: "组织", discipline: "纪检", politics_law: "政法", finance_econ: "财经",
   legislature_cppcc: "人大政协", training: "党校培训", other: "其他" };
 
-function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (id: string) => void }) {
+function OrgEditor({ org, orgs, mode, onSaved }: {
+  org?: Org; orgs: Org[]; mode: "edit" | "merge"; onSaved: (id: string) => void;
+}) {
   const [baseline, setBaseline] = useState(org);
   const [kind, setKind] = useState(org?.node_type ?? "org");
   const [formRevision, setFormRevision] = useState(0);
@@ -17,9 +20,9 @@ function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (i
   const others = orgs.filter((node) => node.id !== org?.id);
   const path = org ? `/api/orgs/${org.id}` : "/api/orgs";
   return <section className="panel stack records-panel">
-    <h2>{org ? org.name : "新建机构或区划"}</h2>
+    <h2>{org ? mode === "edit" ? "编辑机构属性" : "合并或删除机构" : "新建机构或区划"}</h2>
     {action.message}
-    <RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
+    {mode === "edit" && <RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
       const values = {
         name: field(data, "name"), node_type: kind, parent_id: nullable(data, "parent"),
         region_id: nullable(data, "region"), region_level: nullable(data, "level"),
@@ -58,9 +61,8 @@ function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (i
       <label>历史沿革组<input name="lineage" list="lineage-groups" maxLength={256} defaultValue={baseline?.lineage_group_id ?? ""} /></label>
       <datalist id="lineage-groups">{[...new Set(orgs.flatMap((node) => node.lineage_group_id || []))]
         .map((value) => <option key={value} value={value} />)}</datalist>
-    </RecordForm>
-    {org && <details>
-      <summary>合并或删除</summary>
+    </RecordForm>}
+    {org && mode === "merge" && <div className="stack">
       <RecordForm className="stack" button="合并到目标" busy={action.busy} submit={(data) => {
         const target = others.find((node) => node.id === field(data, "target"));
         if (target && window.confirm(`将「${org.name}」合并至「${target.name}」并迁移关联履历？`)) {
@@ -78,7 +80,7 @@ function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (i
         if (window.confirm(`删除「${org.name}」？`))
           void action.run(async () => { await removeRecord(path); onSaved(""); }, "机构已删除");
       }}>删除机构</button>
-    </details>}
+    </div>}
   </section>;
 }
 
@@ -87,45 +89,139 @@ export function Organizations() {
   const [selected, setSelected] = useState("");
   const [creating, setCreating] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [mode, setMode] = useState<"edit" | "merge" | null>(null);
+  const [filter, setFilter] = useState("");
+  const [category, setCategory] = useState("tree");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const orgs = data?.items ?? [];
+  const byId = new Map(orgs.map((node) => [node.id, node]));
   const byParent = new Map<string | null, Org[]>();
   for (const node of orgs) {
     const parent = node.parent_id ?? node.region_id;
     byParent.set(parent, [...(byParent.get(parent) ?? []), node]);
   }
+  const term = filter.trim().toLowerCase();
+  const visible = new Set<string>();
+  if (term) for (const node of orgs) {
+    if (![node.name, ...node.aliases].some((name) => name.toLowerCase().includes(term))) continue;
+    let parent: Org | undefined = node;
+    while (parent && !visible.has(parent.id)) {
+      visible.add(parent.id);
+      parent = byId.get(parent.parent_id ?? parent.region_id ?? "");
+    }
+  }
   function branch(nodes: Org[]) {
-    return <ul className="org-branch">{nodes.map((node) => {
-      const children = byParent.get(node.id) ?? [];
+    return <ul className="org-branch">{nodes.filter((node) => !term || visible.has(node.id)).map((node) => {
+      const children = (byParent.get(node.id) ?? []).filter((child) => !term || visible.has(child.id));
+      const expanded = children.length > 0 && (Boolean(term) || !collapsed.has(node.id));
+      const Icon = node.node_type === "region" ? Folder : Building2;
       return <li key={node.id}>
-        <button className="tree-node" type="button" aria-pressed={selected === node.id}
-          onClick={() => { setSelected(node.id); setCreating(false); }}>
-          <span>{node.name}</span><small>{label(regions, node.region_level ?? "") === "未知"
-            ? label(types, node.node_type) : label(regions, node.region_level ?? "")}</small>
-        </button>
-        {children.length > 0 && branch(children)}
+        <div className={`tree-row${selected === node.id ? " selected" : ""}`}>
+          {children.length > 0 && !term && <button type="button" className="tree-toggle"
+            aria-label={`${expanded ? "折叠" : "展开"} ${node.name}`} aria-expanded={expanded}
+            onClick={() => setCollapsed((current) => {
+              const next = new Set(current);
+              if (next.has(node.id)) next.delete(node.id); else next.add(node.id);
+              return next;
+            })}>{expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>}
+          <button className="tree-node" type="button" aria-pressed={selected === node.id}
+            onClick={() => {
+              if (selected !== node.id || creating) setMode(null);
+              setSelected(node.id);
+              setCreating(false);
+            }}>
+            <Icon size={17} aria-hidden="true" />
+            <span>{node.name}</span><small>{node.region_level ? label(regions, node.region_level) : label(types, node.node_type)}</small>
+          </button>
+        </div>
+        {expanded && branch(children)}
       </li>;
     })}</ul>;
   }
   const root = byParent.get(null) ?? [];
   const special = ["school", "soe_or_other"];
-  const active = orgs.find((org) => org.id === selected);
+  const visibleRoots = root.filter((node) => {
+    if (term) return visible.has(node.id);
+    return category === "tree" ? !special.includes(node.node_type) : node.node_type === category;
+  });
+  const active = byId.get(selected);
+  const lineage = active?.lineage_group_id
+    ? orgs.filter((node) => active.lineage_group_id === node.lineage_group_id) : [];
   return <div className="stack">
-    <header className="record-heading"><h1>机构树</h1><button className="button primary" onClick={() => {
-      setSelected(""); setCreating(true); setRevision((n) => n + 1);
-    }}>新建机构</button></header>
+    <header className="page-title"><h1>机构树治理</h1></header>
     <Loading busy={busy} error={error} />
     {data && <div className="record-split">
-      <section className="panel stack records-panel" aria-label="标准机构与行政区划">
-        {orgs.length === 0 ? <p className="muted">还没有机构或行政区划。</p> : <>
-          {branch(root.filter((node) => !special.includes(node.node_type)))}
-          {special.map((kind) => {
-            const nodes = root.filter((node) => node.node_type === kind);
-            return nodes.length > 0 && <section key={kind}><h3>{label(types, kind)}</h3>{branch(nodes)}</section>;
-          })}
-        </>}
+      <section className="panel records-panel org-tree" aria-label="标准机构与行政区划">
+        <div className="org-tree-head stack">
+          <h2>标准机构与区划树 <span className="numeric">({orgs.length})</span></h2>
+          <div className="org-tree-tools">
+            <label className="tree-search"><Search size={17} aria-hidden="true" />
+              <input type="search" aria-label="查找机构" placeholder="标准名称或历史别名" value={filter}
+                onChange={(event) => setFilter(event.target.value)} />
+            </label>
+            <button type="button" className="button primary" onClick={() => {
+              setSelected(""); setCreating(true); setMode("edit"); setRevision((n) => n + 1);
+            }}><Plus size={17} aria-hidden="true" /> 新建机构</button>
+          </div>
+          {!term && <div className="records-controls">
+            {[{ key: "tree", title: "党政区划树" }, ...special.filter((kind) => root.some((node) => node.node_type === kind))
+              .map((kind) => ({ key: kind, title: label(types, kind) }))].map(({ key, title }) =>
+              <button type="button" key={key} className="chip" aria-pressed={category === key}
+                onClick={() => setCategory(key)}>{title}</button>)}
+          </div>}
+        </div>
+        <div className="org-tree-body">
+          {visibleRoots.length > 0 ? branch(visibleRoots) :
+            <p className="muted">{term ? "没有符合条件的机构。" : "还没有机构或行政区划。"}</p>}
+        </div>
       </section>
-      {(active || creating) && <OrgEditor key={`${selected}-${revision}`} org={active} orgs={orgs}
-        onSaved={(id) => { setSelected(id); setCreating(false); refresh(); }} />}
+      <div className="stack org-details">
+        {active && <>
+          <section className="panel stack records-panel" aria-label="机构属性">
+            <div className="record-heading">
+              <div className="records-controls"><h2>{active.name}</h2><span className="badge rank-badge">{label(types, active.node_type)}</span></div>
+              <div className="records-controls">
+                <button type="button" className="button secondary" aria-expanded={mode === "edit"}
+                  onClick={() => setMode(mode === "edit" ? null : "edit")}>编辑属性</button>
+                <button type="button" className="button secondary" aria-expanded={mode === "merge"}
+                  onClick={() => setMode(mode === "merge" ? null : "merge")}>合并或删除</button>
+              </div>
+            </div>
+            <dl className="facts org-facts">
+              <div><dt>所属行政区划</dt><dd>{byId.get(active.region_id ?? "")?.name ?? "未指定"}</dd></div>
+              <div><dt>上级节点</dt><dd>{byId.get(active.parent_id ?? "")?.name ?? "无"}</dd></div>
+              <div><dt>机构类别</dt><dd>{label(categories, active.org_category)}</dd></div>
+              <div><dt>行政层级</dt><dd>{ranks[active.admin_level] ?? "未知"}</dd></div>
+            </dl>
+          </section>
+          {mode === null && <>
+            <section className="panel stack records-panel">
+              <h2>机构别名归一化词典</h2>
+              {active.aliases.length ? <div className="records-controls">
+                {active.aliases.map((alias) => <span key={alias} className="chip">{alias}</span>)}
+              </div> : <p className="muted">尚未设置别名。</p>}
+            </section>
+            <section className="panel stack records-panel">
+              <h2><GitMerge size={18} aria-hidden="true" /> 历史沿革</h2>
+              {active.lineage_group_id ? <>
+                <p>{active.lineage_group_id}</p>
+                <div className="records-controls">{lineage.map((node) => <button key={node.id} type="button"
+                  aria-pressed={node.id === selected} className="chip" onClick={() => setSelected(node.id)}>{node.name}</button>)}</div>
+              </> : <p className="muted">尚未绑定沿革组。</p>}
+            </section>
+          </>}
+        </>}
+        {(active || creating) && mode && <OrgEditor key={`${selected}-${revision}-${mode}`} org={active} orgs={orgs} mode={mode}
+          onSaved={(id) => {
+            if (id !== selected) setMode(null);
+            setSelected(id);
+            setCreating(false);
+            refresh();
+          }} />}
+        {!active && !creating && orgs.length > 0 && <section className="panel records-panel">
+          <p className="muted">从左侧树中选择机构查看详情。</p>
+        </section>}
+      </div>
     </div>}
   </div>;
 }

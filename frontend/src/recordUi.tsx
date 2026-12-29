@@ -18,7 +18,7 @@ export type Person = {
   hometown_region_id: string | null; hometown_name?: string | null;
 };
 export type Profile = Person & {
-  gender: string | null; ethnicity: string | null; birth_ym: number | null;
+  gender: string | null; ethnicity: string | null; birth_ym: number | null; birth_precision: string | null;
   education: Education[]; tags: string[]; topics: string[];
   family_notes: string | null; business_notes: string | null;
   tenures: Tenure[]; tenure_groups: Group[];

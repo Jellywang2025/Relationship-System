@@ -18,7 +18,7 @@ test("same store through desktop settings, mobile backup, restore and password c
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByRole("heading", { name: "登录脉络" })).toBeVisible();
   await signIn(page, initialPassword);
-  await expect(page.getByRole("heading", { name: "模型与采集" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "履历解析模型" })).toBeVisible();
   await page.getByLabel("API Base URL").fill("https://model.example.test/v1");
   await page.getByLabel("模型名称").fill(mode);
   await page.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));

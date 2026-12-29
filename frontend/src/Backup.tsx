@@ -1,9 +1,10 @@
 import { Download, FileUp, ShieldAlert } from "lucide-react";
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { explain, request, requestJson } from "./api";
 import { Feedback, PageTitle } from "./Workspace";
 
-export function Backup({ signedOut }: { signedOut: (notice: string) => void }) {
+export function Backup({ signedOut, compact = false }: { signedOut: (notice: string) => void; compact?: boolean }) {
   const [file, setFile] = useState<File | null>(null);
   const [validated, setValidated] = useState(false);
   const [busy, setBusy] = useState("");
@@ -51,21 +52,34 @@ export function Backup({ signedOut }: { signedOut: (notice: string) => void }) {
     }
   }
 
+  const exportButton = <button type="button" className="button primary" disabled={Boolean(busy)}
+    onClick={() => void perform("export")}>
+    <Download size={17} aria-hidden="true" /> {busy === "export" ? "正在导出…" : "下载备份"}
+  </button>;
+  const protection = <aside className="notice">
+    <ShieldAlert size={19} aria-hidden="true" />
+    <p>备份含明文私有资料和加密存储的凭据。请妥善保管备份文件，并单独保存主密钥。</p>
+  </aside>;
+  if (compact) return <div className="stack backup-summary">
+    <h3>私有数据备份与恢复</h3>
+    {protection}
+    <div className="backup-actions">
+      {exportButton}
+      <Link className="button secondary" to="/settings/backup"><FileUp size={17} aria-hidden="true" /> 备份与恢复</Link>
+    </div>
+    <Feedback error={error} status={status} />
+  </div>;
   return (
     <>
       <PageTitle title="备份与恢复" description="导出当前知识库，或从已校验的备份恢复。" />
       <div className="stack">
-        <aside className="notice">
-          <ShieldAlert size={21} aria-hidden="true" />
-          <p>备份包含私有资料与加密设置。请妥善保管备份文件，并单独保存主密钥。</p>
-        </aside>
+        {protection}
+        <div className="backup-page">
         <section className="panel section-panel">
           <h2><Download size={19} aria-hidden="true" /> 导出全库</h2>
           <p className="muted">将当前知识库下载为一个 SQLite 文件。</p>
           <div className="panel-actions">
-            <button className="button primary" disabled={Boolean(busy)} onClick={() => void perform("export")}>
-              <Download size={17} aria-hidden="true" /> {busy === "export" ? "正在导出…" : "下载备份"}
-            </button>
+            {exportButton}
           </div>
         </section>
         <section className="panel section-panel">
@@ -96,6 +110,7 @@ export function Backup({ signedOut }: { signedOut: (notice: string) => void }) {
           </div>
           <Feedback error={error} status={status} />
         </section>
+        </div>
       </div>
       <dialog ref={dialog} onClose={(event) => {
         if (event.currentTarget.returnValue === "restore") void perform("restore");

@@ -10,9 +10,11 @@ import { Organizations } from "./Organizations";
 import { OfficialPage, People } from "./People";
 import { Timeline } from "./Timeline";
 import { Feedback, Workspace } from "./Workspace";
+import "@fontsource/jetbrains-mono/latin-400.css";
+import "@fontsource/jetbrains-mono/latin-700.css";
 import "./styles.css";
 
-const protectedPaths = ["/", "/orgs", "/timeline", "/settings", "/settings/backup", "/settings/security"];
+const protectedPaths = ["/", "/officials", "/orgs", "/timeline", "/settings", "/settings/backup", "/settings/security"];
 
 function App() {
   const location = useLocation();
@@ -80,10 +82,11 @@ function App() {
       <Feedback error={operationError} />
       <Routes>
         <Route path="/" element={<People />} />
+        <Route path="/officials" element={<People archive />} />
         <Route path="/officials/:id" element={<OfficialPage />} />
         <Route path="/orgs" element={<Organizations />} />
         <Route path="/timeline" element={<Timeline />} />
-        <Route path="/settings" element={<Settings />} />
+        <Route path="/settings" element={<Settings username={user.username} signedOut={signOut} />} />
         <Route path="/settings/backup" element={<Backup signedOut={signOut} />} />
         <Route path="/settings/security" element={<Account signedOut={signOut} />} />
         <Route path="/login" element={<Navigate

@@ -1,35 +1,35 @@
 import {
-  Archive, ArrowRight, Building2, CircleUserRound, Clock3, DatabaseBackup, GitFork,
-  KeyRound, LogOut, Search, Settings2, UsersRound,
+  Building2, ChartNoAxesCombined, GitFork, LayoutGrid, LogOut, Menu, Search, Settings,
+  Shield, ShieldCheck, UserRoundSearch,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { type Items, type Person, useLoad } from "./recordUi";
 
-const navigation = [
-  { path: "/settings", label: "模型与采集", icon: Settings2 },
-  { path: "/settings/backup", label: "备份与恢复", icon: DatabaseBackup },
-  { path: "/settings/security", label: "账号安全", icon: KeyRound },
-];
 const library = [
-  { path: "/", label: "人物检索", icon: UsersRound },
-  { path: "/orgs", label: "机构树", icon: Building2 },
-  { path: "/timeline", label: "时光机", icon: Clock3 },
+  { path: "/", label: "总览与搜索", icon: LayoutGrid },
+  { path: "/officials", label: "官员档案库", icon: UserRoundSearch },
+  { path: "/timeline", label: "时光机", icon: ChartNoAxesCombined },
+  { path: "/orgs", label: "机构树治理", icon: Building2 },
+  { path: "/settings", label: "系统设置", icon: Settings },
 ];
 
-export function Brand({ light = false }: { light?: boolean }) {
+export function Brand() {
   return (
-    <span className={light ? "brand brand-light" : "brand"}>
+    <span className="brand">
       <span className="brand-mark"><GitFork size={22} aria-hidden="true" /></span>
-      <span>脉络</span>
+      <span><strong>脉络</strong><small>政务履历研究台</small></span>
     </span>
   );
 }
 
-function GlobalSearch() {
+type SearchControls = { query: string; change: (value: string) => void; submit: () => void };
+
+export function GlobalSearch({ controls }: { controls?: SearchControls }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState("");
+  const query = controls?.query ?? draft;
   const search = query.trim() ? new URLSearchParams({ q: query.trim() }).toString() : "";
   const suggestions = useLoad<Items<Person>>(open && search ? "/api/search?" + search : null, 175);
   return <div className="global-search" onFocus={() => setOpen(true)} onBlur={(event) => {
@@ -38,10 +38,15 @@ function GlobalSearch() {
     <form role="search" onSubmit={(event) => {
       event.preventDefault();
       setOpen(false);
-      navigate({ pathname: "/", search });
+      if (controls) controls.submit();
+      else navigate({ pathname: "/", search });
     }}>
-      <input type="search" name="q" placeholder="全局搜索" aria-label="全局搜索" maxLength={256}
-        value={query} onChange={(event) => { setQuery(event.target.value); setOpen(true); }} />
+      <input type="search" name="q" aria-label="全局搜索"
+        placeholder={controls ? "搜索姓名、曾用名、机构、职务、标签或笔记…" : "搜索人物、机构或笔记…"}
+        maxLength={256} value={query} onChange={(event) => {
+          (controls?.change ?? setDraft)(event.target.value);
+          setOpen(true);
+        }} />
       <button type="submit" aria-label="搜索"><Search size={18} aria-hidden="true" /></button>
     </form>
     {open && search && (suggestions.busy || suggestions.error || suggestions.data) &&
@@ -64,46 +69,43 @@ export function Workspace({
   logout: () => void;
   children: ReactNode;
 }) {
+  const { pathname } = useLocation();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const encrypted = window.location.protocol === "https:";
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  const ConnectionIcon = encrypted ? ShieldCheck : Shield;
   return (
     <div className="workspace">
       <a className="skip-link" href="#main">跳到主要内容</a>
-      <header className="topbar">
-        <Link to="/" aria-label="脉络 · 首页"><Brand light /></Link>
-        <GlobalSearch />
-        <div className="account">
-          <span className="account-name" title={username}>
-            <CircleUserRound size={18} aria-hidden="true" /><span>{username}</span>
-          </span>
-          <button className="logout" onClick={logout}>
-            <LogOut size={17} aria-hidden="true" /> 退出登录
-          </button>
-        </div>
+      <header className="mobile-header">
+        <Link to="/" aria-label="脉络 · 首页"><Brand /></Link>
+        <button type="button" className="button secondary" aria-controls="main-nav" aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(!mobileOpen)}><Menu size={18} aria-hidden="true" /> 菜单</button>
       </header>
-      <div className="workspace-body">
-        <aside className="sidebar">
+      <aside id="main-nav" className="sidebar" data-open={mobileOpen} aria-label="主导航">
+          <Link to="/" className="sidebar-brand" aria-label="脉络 · 首页"><Brand /></Link>
           <nav className="library-navigation" aria-label="知识库">
             {library.map(({ path, label, icon: Icon }) => (
-              <NavLink key={path} to={path} end>
+              <NavLink key={path} to={path} end={path === "/"} onClick={() => setMobileOpen(false)}>
                 <Icon size={19} aria-hidden="true" /><span>{label}</span>
-                <ArrowRight size={15} className="nav-arrow" aria-hidden="true" />
               </NavLink>
             ))}
           </nav>
-          <div className="sidebar-title"><Archive size={17} aria-hidden="true" /> 系统设置</div>
-          <nav aria-label="系统设置">
-            {navigation.map(({ path, label, icon: Icon }) => (
-              <NavLink key={path} to={path} end>
-                <Icon size={19} aria-hidden="true" />
-                <span>{label}</span>
-                <ArrowRight size={15} className="nav-arrow" aria-hidden="true" />
-              </NavLink>
-            ))}
-          </nav>
-        </aside>
-        <main id="main" className="content" tabIndex={-1}>
-          {children}
-        </main>
-      </div>
+          <div className="sidebar-footer">
+            <div className="connection" title={username}>
+              <ConnectionIcon size={18} className={encrypted ? "confirmed" : ""} aria-hidden="true" />
+              <span><strong>{username}</strong><small>{encrypted ? "HTTPS 加密连接" : local ? "本机 HTTP 连接" : "HTTP 未加密连接"}</small></span>
+            </div>
+            <button className="logout" type="button" onClick={logout} aria-label="退出登录" title="退出登录">
+              <LogOut size={18} aria-hidden="true" />
+            </button>
+          </div>
+      </aside>
+      <main id="main" className="content" tabIndex={-1}>
+        {pathname !== "/" && pathname !== "/officials" &&
+          <div className="workspace-search"><GlobalSearch key={pathname} /></div>}
+        {children}
+      </main>
     </div>
   );
 }

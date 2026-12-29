@@ -112,9 +112,10 @@ export function Career({ profile, orgs, sources, refresh }: {
   function renderTenure(row: Tenure) {
     const org = orgs.find((item) => item.id === row.org_node_id)?.name ?? row.raw_org_name;
     return <details key={row.id} className="tenure-item">
-      <summary><span>{row.title}</span><small>{dateLabel(row.start_ym, row.start_precision)} 至 {
-        row.is_current ? "今" : dateLabel(row.end_ym, row.end_precision)} · {label(kinds, row.record_kind)}
-        {org && ` · ${org}`} · {ranks[row.rank_level]}</small></summary>
+      <summary><span>{row.title}</span><small>
+        <span className="numeric">{dateLabel(row.start_ym, row.start_precision)} 至 {
+          row.is_current ? "今" : dateLabel(row.end_ym, row.end_precision)}</span>
+        {org && ` · ${org}`} · {label(kinds, row.record_kind)} · {ranks[row.rank_level]}</small></summary>
       <TenureForm path={path + "/tenures"} tenure={row} orgs={orgs} groups={profile.tenure_groups}
         sources={sources} onSaved={refresh} />
     </details>;

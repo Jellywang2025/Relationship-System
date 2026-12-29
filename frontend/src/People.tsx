@@ -1,3 +1,4 @@
+import { ArrowRight, Building2, FolderOpen, Pencil, Plus, Tags, UserCheck, UsersRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -7,13 +8,19 @@ import {
 } from "./recordUi";
 import { Career } from "./Career";
 import { QuickNote, Research, Sources } from "./Research";
+import { GlobalSearch } from "./Workspace";
 
 type SearchPerson = Person & { tags: string[]; topics: string[] };
 
-export function People() {
+const rankOptions = ranks.map((rank, index) => <option key={rank} value={index}>{rank}</option>);
+
+export function People({ archive = false }: { archive?: boolean }) {
   const [parameters, setParameters] = useSearchParams();
   const [creating, setCreating] = useState(false);
-  const result = useLoad<Items<SearchPerson>>("/api/search?" + parameters.toString(), 175);
+  const filtered = parameters.size > 0;
+  const catalog = useLoad<Items<SearchPerson>>(archive && filtered ? null : "/api/search");
+  const matches = useLoad<Items<SearchPerson>>(filtered ? "/api/search?" + parameters.toString() : null, 175);
+  const result = filtered ? matches : catalog;
   const orgs = useLoad<Items<Org>>("/api/orgs");
   const action = useAction();
   const navigate = useNavigate();
@@ -22,11 +29,62 @@ export function People() {
     if (value) next.set(key, value); else next.delete(key);
     setParameters(next, { replace: true });
   }
-  return <div className="stack">
-    <header className="record-heading"><h1>人物检索</h1>
-      <button className="button primary" type="button" aria-expanded={creating}
-        onClick={() => setCreating(!creating)}>新建档案</button>
-    </header>
+  const all = catalog.data?.items;
+  const topics = [...new Set(all?.flatMap((person) => person.topics))];
+  const tags = [...new Set(all?.flatMap((person) => person.tags))];
+  const shortcuts = [...tags.map((name) => ({ name, key: "tag" })),
+    ...topics.map((name) => ({ name, key: "topic" }))].slice(0, 5);
+  function topicFilter(name: string) {
+    change("topic", name);
+  }
+  return <div className="stack overview">
+    {archive && <header className="record-heading"><h1>官员档案库</h1></header>}
+    <section className="panel stack records-panel search-panel" aria-label="人物检索">
+      <div className="search-toolbar">
+        <GlobalSearch controls={{
+          query: parameters.get("q") ?? "",
+          change: (value) => change("q", value),
+          submit: () => change("q", (parameters.get("q") ?? "").trim()),
+        }} />
+        <select aria-label="当前状态" value={parameters.get("status") ?? ""}
+          onChange={(event) => change("status", event.target.value)}>
+          <option value="">全部状态</option><Options values={statuses} />
+        </select>
+        <select aria-label="最低级别" value={parameters.get("min_rank") ?? ""}
+          onChange={(event) => change("min_rank", event.target.value)}>
+          <option value="">行政级别</option>{rankOptions}
+        </select>
+        <button className="button primary" type="button" aria-expanded={creating}
+          onClick={() => setCreating(!creating)}><Plus size={17} aria-hidden="true" /> 新建档案</button>
+      </div>
+      <div className="search-shortcuts">
+        {shortcuts.length > 0 && <div className="records-controls">
+          <span className="muted">常用检索</span>
+          {shortcuts.map(({ name, key }) => <button key={key + name} type="button" className="chip"
+            onClick={() => change(key, name)}>{name}</button>)}
+        </div>}
+        <details className="search-advanced">
+          <summary>筛选条件</summary>
+          <div className="form-grid">
+            <label>籍贯<select value={parameters.get("hometown_region_id") ?? ""}
+              onChange={(event) => change("hometown_region_id", event.target.value)}>
+              <OrgOptions orgs={(orgs.data?.items ?? []).filter((org) => org.node_type === "region")} empty="不限" />
+            </select></label>
+            <label>最高级别<select value={parameters.get("max_rank") ?? ""}
+              onChange={(event) => change("max_rank", event.target.value)}>
+              <option value="">不限</option>{rankOptions}
+            </select></label>
+            <label>标签<textarea rows={1} maxLength={256} value={parameters.get("tag") ?? ""}
+              onChange={(event) => change("tag", event.target.value)} /></label>
+            <label>专题<textarea rows={1} maxLength={256} value={parameters.get("topic") ?? ""}
+              onChange={(event) => topicFilter(event.target.value)} /></label>
+          </div>
+          {filtered && <button type="button" className="button secondary"
+            onClick={() => setParameters({}, { replace: true })}>清除检索条件</button>}
+        </details>
+      </div>
+      <Loading busy={orgs.busy} error={orgs.error} />
+    </section>
     {creating && <section className="panel stack records-panel">
       <h2>新建人物档案</h2>{action.message}
       <RecordForm button="创建档案" busy={action.busy} submit={(data) => void action.run(async () => {
@@ -39,48 +97,49 @@ export function People() {
         <label>当前状态<select name="status" defaultValue="unknown"><Options values={statuses} /></select></label>
       </RecordForm>
     </section>}
-    <section className="panel stack records-panel">
-      <label>搜索人物<input type="search" maxLength={256} value={parameters.get("q") ?? ""}
-        placeholder="姓名、拼音、职务、机构或笔记" onChange={(event) => change("q", event.target.value)} /></label>
-      <details open={["status", "hometown_region_id", "min_rank", "max_rank", "tag", "topic"].some((key) => parameters.has(key)) || undefined}>
-        <summary>筛选条件</summary>
-        <div className="form-grid">
-          <label>当前状态<select value={parameters.get("status") ?? ""}
-            onChange={(event) => change("status", event.target.value)}>
-            <option value="">全部状态</option><Options values={statuses} />
-          </select></label>
-          <label>籍贯<select value={parameters.get("hometown_region_id") ?? ""}
-            onChange={(event) => change("hometown_region_id", event.target.value)}>
-            <OrgOptions orgs={(orgs.data?.items ?? []).filter((org) => org.node_type === "region")} empty="不限" />
-          </select></label>
-          {([["min_rank", "最低级别"], ["max_rank", "最高级别"]] as const).map(([key, title]) =>
-            <label key={key}>{title}<select value={parameters.get(key) ?? ""}
-              onChange={(event) => change(key, event.target.value)}>
-              <option value="">不限</option>{ranks.map((rank, index) => <option key={rank} value={index}>{rank}</option>)}
-            </select></label>)}
-          <label>标签<textarea rows={1} maxLength={256} value={parameters.get("tag") ?? ""}
-            onChange={(event) => change("tag", event.target.value)} /></label>
-          <label>专题<textarea rows={1} maxLength={256} value={parameters.get("topic") ?? ""}
-            onChange={(event) => change("topic", event.target.value)} /></label>
-        </div>
-      </details>
-      <Loading busy={orgs.busy} error={orgs.error} />
-    </section>
+    {!archive && all && orgs.data && <div className="overview-stats" aria-label="知识库概览">
+      {[
+        { label: "已入库官员", count: all.length, unit: "人", icon: UsersRound },
+        { label: "标准机构与区划", count: orgs.data.items.length, unit: "个", icon: Building2 },
+        { label: "在任官员", count: all.filter((person) => person.current_status === "active").length, unit: "人", icon: UserCheck },
+        { label: "已登记专题", count: topics.length, unit: "项", icon: Tags },
+      ].map(({ label, count, unit, icon: Icon }) => <div className="panel stat-card" key={label}>
+        <span>{label}</span><Icon size={19} aria-hidden="true" />
+        <div><strong className="numeric">{count}</strong> {unit}</div>
+      </div>)}
+    </div>}
     <Loading busy={result.busy} error={result.error} />
-    {result.data && <section className="panel records-panel" aria-label="检索结果">
-      <h2>{result.data.items.length} 位人物</h2>
+    {result.data && <div className={archive || filtered || !topics.length ? "" : "overview-columns"}>
+      <section className="records-panel stack" aria-label="检索结果">
+      <div className="record-heading">
+        <h2>{filtered ? "检索结果" : "人物档案"} <span className="muted numeric">({result.data.items.length})</span></h2>
+        {!archive && !filtered && <Link className="text-action" to="/officials">查看全部档案 <ArrowRight size={15} aria-hidden="true" /></Link>}
+      </div>
       {result.data.items.length === 0 && <p className="muted">没有符合条件的人物。</p>}
-      <ul className="record-list">{result.data.items.map((person) => <li key={person.id}>
-        <Link className="record-link" to={`/officials/${person.id}`}>{person.name}</Link>
-        <p>{person.current_title || label(statuses, person.current_status)}</p>
+      <ul className="person-grid">{(archive || filtered ? result.data.items : result.data.items.slice(0, 6)).map((person) =>
+        <li className="panel person-card" key={person.id}>
+        <div className="record-heading">
+          <Link className="record-link" to={`/officials/${person.id}`}>{person.name}</Link>
+          <span className={`badge status-${person.current_status}`}>{label(statuses, person.current_status)}</span>
+        </div>
+        {person.current_title && <p>{person.current_title}</p>}
         <p className="muted">{[ranks[person.highest_rank_level], person.hometown_name].filter(Boolean).join(" · ")}</p>
         {(person.tags.length > 0 || person.topics.length > 0) && <div className="records-controls">
           {([["tag", "标签", person.tags], ["topic", "专题", person.topics]] as const).map(([filter, title, names]) =>
-            [...new Set(names)].map((name) => <button key={`${filter}-${name}`} type="button" className="button subtle"
+            [...new Set(names)].map((name) => <button key={`${filter}-${name}`} type="button" className="chip"
               aria-label={`按${title}筛选 ${name}`} onClick={() => change(filter, name)}>{name}</button>))}
         </div>}
       </li>)}</ul>
-    </section>}
+      </section>
+      {!archive && !filtered && topics.length > 0 && <section className="records-panel stack">
+        <h2>研判专题</h2>
+        <ul className="panel topic-list">{topics.slice(0, 6).map((name) => <li key={name}>
+          <button type="button" className="text-action" onClick={() => topicFilter(name)}>
+            <FolderOpen size={17} aria-hidden="true" /> {name}<ArrowRight size={15} aria-hidden="true" />
+          </button>
+        </li>)}</ul>
+      </section>}
+    </div>}
   </div>;
 }
 
@@ -173,25 +232,56 @@ function OfficialRecord({ id }: { id: string }) {
   if (!profile || !orgs.data) {
     return <Loading busy={result.busy || orgs.busy} error={result.error || orgs.error} />;
   }
-  return <div className="stack">
+  return <div className="stack dossier">
     <header className="panel dossier-heading">
-      <div><Link className="record-link" to="/">人物检索</Link><h1>{profile.name}</h1>
-        <p>{[profile.current_title, label(statuses, profile.current_status), ranks[profile.highest_rank_level]]
-          .filter(Boolean).join(" · ")}</p>
+      <div className="dossier-identity">
+        <div className="records-controls"><h1>{profile.name}</h1>
+          <span className={`badge status-${profile.current_status}`}>{label(statuses, profile.current_status)}</span>
+          <span className="badge rank-badge">{ranks[profile.highest_rank_level]}</span>
+        </div>
+        {profile.current_title && <p className="dossier-title">{profile.current_title}</p>}
+        <p className="muted numeric">{[
+          profile.gender, profile.birth_ym && dateLabel(profile.birth_ym, profile.birth_precision ?? undefined),
+          profile.ethnicity, profile.hometown_name,
+        ].filter(Boolean).join(" · ")}</p>
+        {profile.tags.length > 0 && <div className="records-controls">
+          {profile.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}
+        </div>}
       </div>
-      <button type="button" className="button subtle" disabled={action.busy} onClick={() => {
-        if (window.confirm(`删除「${profile.name}」及其关联履历、研判与人工关系？`))
-          void action.run(async () => { await removeRecord(path); navigate("/"); });
-      }}>删除档案</button>
+      <div className="records-controls">
+        <button type="button" className="button secondary" onClick={() => setTab("基础画像")}>
+          <Pencil size={16} aria-hidden="true" /> 编辑档案
+        </button>
+        <a href="#quick-note-input" className="button primary"><Plus size={17} aria-hidden="true" /> 记一条笔记</a>
+      </div>
     </header>
     {action.message}
     <nav className="record-tabs" aria-label="档案内容">{["履历", "基础画像", "私有研判", "原始资料"].map((name) =>
       <button key={name} type="button" className="button subtle" aria-pressed={tab === name}
         onClick={() => setTab(name)}>{name}</button>)}</nav>
-    {tab === "履历" && (source.data
-      ? <Career profile={profile} orgs={orgs.data.items} sources={source.data.items} refresh={result.refresh} />
-      : <Loading busy={source.busy} error={source.error} />)}
-    {tab === "基础画像" && <ProfileEditor profile={profile} orgs={orgs.data.items} onSaved={result.refresh} />}
+    {tab === "履历" && <div className="dossier-layout">
+      <section className="panel records-panel stack dossier-facts">
+        <h2>档案摘要</h2>
+        <dl className="facts">
+          <div><dt>履历记录</dt><dd><span className="numeric">{profile.tenures.length}</span> 段</dd></div>
+          <div><dt>任期组</dt><dd><span className="numeric">{profile.tenure_groups.length}</span> 组</dd></div>
+          {profile.aliases.length > 0 && <div><dt>曾用名</dt><dd>{profile.aliases.join("、")}</dd></div>}
+        </dl>
+        {profile.topics.length > 0 && <div className="records-controls">
+          {profile.topics.map((topic) => <Link key={topic} className="chip" to={`/?${new URLSearchParams({ topic })}`}>{topic}</Link>)}
+        </div>}
+      </section>
+      {source.data
+        ? <Career profile={profile} orgs={orgs.data.items} sources={source.data.items} refresh={result.refresh} />
+        : <Loading busy={source.busy} error={source.error} />}
+    </div>}
+    {tab === "基础画像" && <div className="stack">
+      <ProfileEditor profile={profile} orgs={orgs.data.items} onSaved={result.refresh} />
+      <button type="button" className="button secondary remove-profile" disabled={action.busy} onClick={() => {
+        if (window.confirm(`删除「${profile.name}」及其关联履历、研判与人工关系？`))
+          void action.run(async () => { await removeRecord(path); navigate("/"); });
+      }}>删除档案</button>
+    </div>}
     {tab === "私有研判" && <Research profile={profile} refresh={result.refresh} />}
     {tab === "原始资料" && <Sources path={path} result={source} />}
     {tab !== "私有研判" && <QuickNote path={path} />}

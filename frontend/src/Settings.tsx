@@ -1,6 +1,8 @@
-import { BookOpen, Cable, RotateCcw, Save, Waypoints } from "lucide-react";
+import { BrainCircuit, RotateCcw, Save, ShieldCheck, Waypoints } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, explain, jsonBody, requestJson } from "./api";
+import { Backup } from "./Backup";
 import { Feedback, PageTitle } from "./Workspace";
 
 type SecretName = "llm_api_key" | "proxy_username" | "proxy_password";
@@ -28,7 +30,7 @@ interface Probe {
 
 type Field = Exclude<keyof SettingsData, SecretName>;
 
-export function Settings() {
+export function Settings({ username, signedOut }: { username: string; signedOut: (notice: string) => void }) {
   const [saved, setSaved] = useState<SettingsData | null>(null);
   const [draft, setDraft] = useState<Partial<SettingsData>>({});
   const [busy, setBusy] = useState("");
@@ -55,7 +57,7 @@ export function Settings() {
   if (!saved) {
     return (
       <>
-        <PageTitle title="模型与采集" description="配置履历抽取服务及维基百科连接。" />
+        <PageTitle title="系统设置" description="模型与采集、账号安全及全库备份。" />
         <Feedback error={error} />
         {error ? <button className="button secondary" onClick={load}>重新加载</button>
           : <p role="status">正在读取设置…</p>}
@@ -150,25 +152,11 @@ export function Settings() {
 
   return (
     <>
-      <PageTitle title="模型与采集" description="配置履历抽取服务及维基百科连接。" />
-      <form onSubmit={submit} className="stack">
-        <div className="save-bar">
-          <div className="save-message">
-            <Feedback error={error} status={status} />
-            {changed && !error && !status && <p className="muted">有未保存的更改</p>}
-          </div>
-          {conflict && (
-            <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={load}>
-              刷新设置
-            </button>
-          )}
-          <button className="button primary" type="submit" disabled={!changed || Boolean(busy) || conflict}>
-            <Save size={17} aria-hidden="true" /> {busy === "save" ? "正在保存…" : "保存设置"}
-          </button>
-        </div>
-        <fieldset disabled={Boolean(busy) || conflict} className="panel">
-          <legend><span><Cable size={19} aria-hidden="true" /> 模型接口</span></legend>
-          <p className="muted section-intro">使用兼容 OpenAI 的 HTTPS 接口抽取公开履历。</p>
+      <PageTitle title="系统设置" description="管理履历解析模型、维基百科代理、账号安全及全库备份。" />
+      <form onSubmit={submit} className="settings-layout">
+        <section className="panel settings-card stack" aria-labelledby="model-heading">
+          <h2 id="model-heading"><BrainCircuit size={20} aria-hidden="true" /> 履历解析模型</h2>
+          <fieldset disabled={Boolean(busy) || conflict} className="settings-fields stack" aria-label="模型接口">
           {current.llm_credentials_need_update && (
             <Feedback error="模型地址已变更，请重填或清除已保存的 API Key。" />
           )}
@@ -177,6 +165,7 @@ export function Settings() {
               <input type="url" value={value("llm_base_url")} placeholder="https://api.example.com/v1"
                 maxLength={1024} onChange={(event) => update("llm_base_url", event.target.value)} />
             </label>
+            <div className="whole">{secret("llm_api_key", "API Key")}</div>
             <label>模型名称
               <input value={value("llm_model")} maxLength={1024}
                 onChange={(event) => update("llm_model", event.target.value)} />
@@ -185,7 +174,6 @@ export function Settings() {
               <input type="number" min={1} max={120} required value={value("llm_timeout_seconds")}
                 onChange={(event) => update("llm_timeout_seconds", event.target.valueAsNumber)} />
             </label>
-            <div className="whole">{secret("llm_api_key", "API Key")}</div>
           </div>
           <div className="panel-actions">
             <button type="button" className="button secondary" disabled={changed}
@@ -193,15 +181,41 @@ export function Settings() {
               {busy === "test-llm" ? "正在测试…" : "测试模型连通性"}
             </button>
           </div>
-        </fieldset>
-        <fieldset disabled={Boolean(busy) || conflict} className="panel">
-          <legend><span><Waypoints size={19} aria-hidden="true" /> 维基百科代理</span></legend>
+          <details open className="template-panel">
+            <summary>抽取指令与定级参考</summary>
+            <div className="form-grid">
+              <label className="whole">抽取指令
+                <textarea rows={5} maxLength={64000} required value={value("extraction_prompt")}
+                  onChange={(event) => update("extraction_prompt", event.target.value)} />
+              </label>
+              <label className="whole">行政级别参考
+                <textarea rows={3} maxLength={64000} value={value("rank_reference")}
+                  onChange={(event) => update("rank_reference", event.target.value)} />
+              </label>
+            </div>
+            <div className="panel-actions">
+              <button className="button subtle" type="button" disabled={changed}
+                onClick={() => void operate("reset-defaults")}>
+                <RotateCcw size={17} aria-hidden="true" /> 恢复默认
+              </button>
+            </div>
+          </details>
+          </fieldset>
+        </section>
+        <div className="stack">
+        <section className="panel settings-card stack" aria-labelledby="proxy-heading">
+          <h2 id="proxy-heading"><Waypoints size={20} aria-hidden="true" /> 采集源策略与网络代理</h2>
+          <fieldset disabled={Boolean(busy) || conflict} className="settings-fields stack" aria-label="维基百科代理">
+          <div className="proxy-scope">
+            <span className="badge rank-badge">维基百科</span>
+            <span className="confirmed"><ShieldCheck size={17} aria-hidden="true" /> 禁止访问政府官网域名</span>
+          </div>
           <label className="check-row">
             <input type="checkbox" checked={value("proxy_enabled")}
               onChange={(event) => update("proxy_enabled", event.target.checked)} />
             启用维基百科代理
           </label>
-          <p className="muted section-intro">支持 HTTP 与 SOCKS5。启用后，维基百科采集和连接测试使用此代理。</p>
+          <p className="muted">支持 HTTP 和 SOCKS5，仅用于维基百科连接。</p>
           {value("proxy_enabled") && current.proxy_credentials_need_update && (
             <Feedback error="代理地址已变更，请重填或清除已保存的代理账号和密码。" />
           )}
@@ -221,26 +235,32 @@ export function Settings() {
               {busy === "test-wikipedia" ? "正在测试…" : "测试维基百科连通性"}
             </button>
           </div>
-        </fieldset>
-        <fieldset disabled={Boolean(busy) || conflict} className="panel">
-          <legend><span><BookOpen size={19} aria-hidden="true" /> 抽取指令与定级参考</span></legend>
-          <div className="form-grid">
-            <label className="whole">抽取指令
-              <textarea rows={5} maxLength={64000} required value={value("extraction_prompt")}
-                onChange={(event) => update("extraction_prompt", event.target.value)} />
-            </label>
-            <label className="whole">行政级别参考
-              <textarea rows={3} maxLength={64000} value={value("rank_reference")}
-                onChange={(event) => update("rank_reference", event.target.value)} />
-            </label>
+          </fieldset>
+        </section>
+        <section className="panel settings-card stack" aria-labelledby="security-heading">
+          <h2 id="security-heading"><ShieldCheck size={20} aria-hidden="true" /> 账号安全与全库备份</h2>
+          <dl className="facts security-facts">
+            <div><dt>管理员账号</dt><dd>{username}</dd></div>
+            <div><dt>登录保护</dt><dd><span className="numeric">5</span> 次失败锁定 <span className="numeric">15</span> 分钟</dd></div>
+          </dl>
+          <div><Link className="button secondary" to="/settings/security">账号安全</Link></div>
+          <Backup signedOut={signedOut} compact />
+        </section>
+        </div>
+        <div className="save-bar">
+          <div className="save-message">
+            <Feedback error={error} status={status} />
+            {changed && !error && !status && <p className="muted">有未保存的更改</p>}
           </div>
-          <div className="panel-actions">
-            <button className="button subtle" type="button" disabled={changed}
-              onClick={() => void operate("reset-defaults")}>
-              <RotateCcw size={17} aria-hidden="true" /> 恢复默认
+          {conflict && (
+            <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={load}>
+              刷新设置
             </button>
-          </div>
-        </fieldset>
+          )}
+          <button className="button primary" type="submit" disabled={!changed || Boolean(busy) || conflict}>
+            <Save size={17} aria-hidden="true" /> {busy === "save" ? "正在保存…" : "保存设置"}
+          </button>
+        </div>
       </form>
     </>
   );

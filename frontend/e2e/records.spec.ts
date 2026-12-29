@@ -20,7 +20,7 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   await page.getByRole("button", { name: "创建机构" }).click();
   await expect(page.getByRole("button", { name: /浏览器合成档案馆/ })).toBeVisible();
 
-  await page.getByRole("link", { name: "人物检索" }).click();
+  await page.getByRole("link", { name: "总览与搜索" }).click();
   await page.getByRole("button", { name: "新建档案" }).click();
   await page.getByLabel("姓名", { exact: true }).fill("演练人物甲");
   await page.getByRole("button", { name: "创建档案" }).click();
@@ -142,7 +142,10 @@ test("人物和机构仅保存更改字段并拒绝并发改名", async ({ page,
   for (const mode of ["org", "profile"] as const) {
     const path = mode === "org" ? `/api/orgs/${org}` : `/api/officials/${person}`;
     await page.goto(mode === "org" ? "/orgs" : `/officials/${person}`);
-    if (mode === "org") await page.getByRole("button", { name: /跨端测试机构/ }).click();
+    if (mode === "org") {
+      await page.getByRole("button", { name: /跨端测试机构/ }).click();
+      await page.getByRole("button", { name: "编辑属性" }).click();
+    }
     else await page.getByRole("button", { name: "基础画像" }).click();
     const alias = page.getByRole("textbox", { name: mode === "org" ? "别名 1" : "曾用名 1", exact: true });
     await expect(alias).toHaveValue(mode === "org" ? "原机构别名" : "原曾用名");
