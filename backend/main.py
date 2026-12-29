@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from backend import auth, backup, settings
+from backend import auth, backup, record_orgs, record_queries, record_routes, settings
 from backend.bootstrap import initialize_store
 from backend.config import Config
 from backend.db import Database
@@ -82,6 +82,9 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(settings.router)
     app.include_router(backup.router)
+    app.include_router(record_orgs.router)
+    app.include_router(record_routes.router)
+    app.include_router(record_queries.router)
 
     frontend = config.frontend_dir
     if (frontend / "index.html").is_file():

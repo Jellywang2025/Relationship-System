@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Account } from "./Account";
 import { ApiError, explain, requestJson } from "./api";
 import { Backup } from "./Backup";
 import { Login, type User } from "./Login";
 import { Settings } from "./Settings";
+import { Organizations } from "./Organizations";
+import { OfficialPage, People } from "./People";
+import { Timeline } from "./Timeline";
 import { Feedback, Workspace } from "./Workspace";
 import "./styles.css";
 
-const protectedPaths = ["/settings", "/settings/backup", "/settings/security"];
+const protectedPaths = ["/", "/orgs", "/timeline", "/settings", "/settings/backup", "/settings/security"];
 
 function App() {
-  const navigate = useNavigate();
   const location = useLocation();
   const [user, setUser] = useState<User | null | undefined>();
   const [loadError, setLoadError] = useState("");
@@ -61,24 +63,33 @@ function App() {
   }
   if (!user) {
     if (location.pathname !== "/login") {
-      return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+      return <Navigate to="/login" replace state={{ from: location.pathname, search: location.search }} />;
     }
     return <Login notice={notice} signedIn={(next) => {
-      const from = location.state?.from;
-      navigate(protectedPaths.includes(from) ? from : "/settings", { replace: true });
       setNotice("");
       setUser(next);
     }} />;
   }
 
+  const from: unknown = location.state?.from;
+  const search: unknown = location.state?.search;
+  const destination = typeof from === "string" &&
+    (protectedPaths.includes(from) || /^\/officials\/[a-f\d-]{36}$/u.test(from)) ? from : "/";
   return (
     <Workspace username={user.username} logout={logout}>
       <Feedback error={operationError} />
       <Routes>
+        <Route path="/" element={<People />} />
+        <Route path="/officials/:id" element={<OfficialPage />} />
+        <Route path="/orgs" element={<Organizations />} />
+        <Route path="/timeline" element={<Timeline />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/settings/backup" element={<Backup signedOut={signOut} />} />
         <Route path="/settings/security" element={<Account signedOut={signOut} />} />
-        <Route path="*" element={<Navigate to="/settings" replace />} />
+        <Route path="/login" element={<Navigate
+          to={{ pathname: destination, search: typeof search === "string" ? search : "" }} replace
+        />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Workspace>
   );

@@ -9,6 +9,7 @@ on:
       - 'tests/**'
       - '!tests/**/*.md'
       - 'scripts/check.sh'
+      - 'scripts/performance_records.py'
       - 'Dockerfile'
       - 'compose.yaml'
       - '.dockerignore'
@@ -26,6 +27,7 @@ on:
       - 'tests/**'
       - '!tests/**/*.md'
       - 'scripts/check.sh'
+      - 'scripts/performance_records.py'
       - 'Dockerfile'
       - 'compose.yaml'
       - '.dockerignore'
@@ -90,4 +92,10 @@ jobs:
       - run: bash scripts/check.sh full
         env:
           APP_E2E_REQUIRED: '1'
-      - run: uv run --locked python tests/deployment_smoke.py
+      - run: bash scripts/check.sh performance "$RUNNER_TEMP/relationship-performance.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: relationship-performance
+          path: ${{ runner.temp }}/relationship-performance.json
+          if-no-files-found: warn

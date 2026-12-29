@@ -3,10 +3,10 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    printf '用法：%s {static|unit|full}\n' "$0" >&2
+    printf '用法：%s {static|unit|full|performance <统计文件>}\n' "$0" >&2
     exit 2
 }
-[[ $# -eq 1 ]] || usage
+[[ $# -eq 1 || ($# -eq 2 && $1 == performance) ]] || usage
 
 python_run() {
     if [[ -n "${CHECK_PYTHON:-}" ]]; then
@@ -19,8 +19,8 @@ python_run() {
 static() {
     local interpreter
     interpreter=$(python_run -c 'import sys; print(sys.executable, end="")')
-    python_run -m ruff check backend tests
-    python_run -m ruff format --check --exclude tests/contracts backend tests
+    python_run -m ruff check backend tests scripts/performance_records.py
+    python_run -m ruff format --check --exclude tests/contracts backend tests scripts/performance_records.py
     python_run -m pyright --pythonpath "$interpreter"
     npm --prefix frontend run static
 }
@@ -62,5 +62,6 @@ case "$1" in
     static) static ;;
     unit) unit ;;
     full) full ;;
+    performance) [[ $# -eq 2 ]] || usage; python_run -m tests.deployment_smoke --performance-json "$2" ;;
     *) usage ;;
 esac

@@ -1,5 +1,6 @@
 """用独立 Compose 项目验证首启、鉴权和重建后的数据持久化。"""
 
+import argparse
 import base64
 import json
 import os
@@ -14,7 +15,7 @@ from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_ope
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_smoke() -> None:
+def run_smoke(performance: Path | None = None) -> None:
     project = f"relationship-smoke-{secrets.token_hex(5)}"
     password = secrets.token_urlsafe(24)
     key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
@@ -123,9 +124,62 @@ def run_smoke() -> None:
             compose("logs", "--no-color", "app", capture=True)
             assert password not in config.read_text(encoding="utf-8")
             print("PASS Compose 一次性首启、健康检查、鉴权和重建持久化")
+            if performance is not None:
+                from scripts.performance_records import run_queries
+
+                raw_limits = subprocess.check_output(
+                    [
+                        "docker",
+                        "inspect",
+                        "--format",
+                        "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}",
+                        second_id,
+                    ],
+                    text=True,
+                )
+                cpu, ram = map(int, raw_limits.split())
+                operating_system = subprocess.check_output(
+                    ["docker", "info", "--format", "{{.OSType}}"],
+                    text=True,
+                ).strip()
+                inside = compose(
+                    "exec",
+                    "-T",
+                    "app",
+                    "cat",
+                    "/sys/fs/cgroup/cpu.max",
+                    "/sys/fs/cgroup/memory.max",
+                    capture=True,
+                )
+                quota, period, memory = map(int, inside.split())
+                assert operating_system == "linux" and 0 < cpu <= 2_000_000_000
+                assert 0 < ram <= 4 * 1024**3 and 0 < quota <= 2 * period and 0 < memory <= ram
+                limits = {
+                    "os": operating_system,
+                    "docker_nano_cpus": cpu,
+                    "docker_memory_bytes": ram,
+                    "cgroup_cpu_quota_us": quota,
+                    "cgroup_cpu_period_us": period,
+                    "cgroup_memory_bytes": memory,
+                }
+                fixture = json.loads(
+                    compose(
+                        "exec",
+                        "-T",
+                        "app",
+                        "/app/.venv/bin/python",
+                        "-",
+                        "seed",
+                        capture=True,
+                        stdin=(ROOT / "scripts/performance_records.py").read_text(encoding="utf-8"),
+                    )
+                )
+                run_queries(call, performance, fixture, limits)
         finally:
             compose("down", "--volumes", "--rmi", "local")
 
 
 if __name__ == "__main__":
-    run_smoke()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--performance-json", type=Path)
+    run_smoke(parser.parse_args().performance_json)
