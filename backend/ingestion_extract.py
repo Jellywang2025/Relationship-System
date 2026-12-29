@@ -16,6 +16,7 @@ Evidence = Annotated[str, Field(min_length=1, max_length=1800)]
 OPEN_END = {"至今", "迄今", "现在", "目前"}
 DATE = re.compile(r"(?<!\d)([12]\d{3})(?:\s*[年./-]\s*(\d{1,2})(?:月|(?!\d)))?(?!\d)")
 ACTIVITY_BREAK = re.compile(r"[。；;\n]|[,，](?=\s*[12]\d{3}(?:年|[./-]))")
+SUCCESSION = re.compile(r"后来担任|后(?:改|调|转|升)?任|随后任|继而任|继任|改任|调任|转任|升任")
 PROMPT = """从用户提供的公开中文履历逐条摘录事实，只返回 JSON。
 每个任职或学习活动一条，连续升迁与同期不同职务分别记录；同一条可引用足够长的原句。
 source_quote 和日期、单位、职务、借调或学习动作须取自原文，保留简称与历史地名。
@@ -101,9 +102,18 @@ def proposal(tenure: ExtractedTenure) -> TenureInput:
 def activity_fragments(quote: str, org: str | None, title: str) -> list[str]:
     # 通用职名不能误匹配「副」「代」或「常务」修饰过的另一岗位。
     title_pattern = re.compile(r"(?<!副)(?<!代)(?<!代理)(?<!常务)" + re.escape(title))
+    fragments = []
+    for sentence in ACTIVITY_BREAK.split(quote):
+        offset = 0
+        for action in SUCCESSION.finditer(sentence):
+            earlier = sentence[offset : action.start()]
+            if "任" in earlier or "就职" in earlier:
+                fragments.append(earlier)
+                offset = action.start()
+        fragments.append(sentence[offset:])
     return [
         fragment
-        for fragment in ACTIVITY_BREAK.split(quote)
+        for fragment in fragments
         if (not org or org in fragment) and title_pattern.search(fragment)
     ]
 

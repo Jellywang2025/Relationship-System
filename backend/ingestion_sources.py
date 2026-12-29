@@ -309,6 +309,12 @@ def wiki_link_title(value: object) -> TypeGuard[str]:
     )
 
 
+def hint_score(hint: str | None, *fields: object) -> int:
+    terms = re.split(r"[\s,，、/；;]+", (hint or "").casefold())
+    evidence = " ".join(str(field) for field in fields if field is not None).casefold()
+    return sum(term in evidence for term in terms if term)
+
+
 class DisambiguationList(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -331,6 +337,10 @@ class DisambiguationList(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "li" and self.seen_link:
             self.seen_link.pop()
+
+    def handle_data(self, data):
+        if self.seen_link and any(char.isalnum() for char in data):
+            self.seen_link[-1] = True
 
 
 def wiki_choices(
@@ -365,12 +375,9 @@ def wiki_choices(
         and wiki_link_title(p.get("title"))
         and "disambiguation" not in p.get("pageprops", {})
     ]
-    terms = [term.casefold() for term in re.split(r"[\s,，、/；;]+", hint or "") if term]
     return sorted(
         candidates,
-        key=lambda item: (
-            -sum(term in (item["title"] + item["summary"]).casefold() for term in terms)
-        ),
+        key=lambda item: -hint_score(hint, item["title"], item["summary"]),
     )[:MAX_CANDIDATES]
 
 

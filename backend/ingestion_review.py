@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from backend.ingestion_extract import Extraction, covers_dates, date_value, proposal
+from backend.ingestion_sources import hint_score
 from backend.record_orgs import add_alias, write_org
 from backend.record_routes import write_group
 from backend.record_store import one, register_short_name
@@ -43,6 +44,7 @@ class ReviewTenure(TenureInput):
     remember_alias: bool = False
     new_org: OrgInput | None = None
     confirm_date_evidence: bool = False
+    confirm_role_change: bool = False
 
 
 class ProfileValues(Input):
@@ -85,7 +87,7 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
             source.get("external_id") if source.get("source_type") == "wikipedia" else None,
         ),
     )
-    return [
+    people = [
         {
             **dict(person),
             "recent_tenures": [
@@ -101,6 +103,18 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
         }
         for person in candidates
     ]
+    return sorted(
+        people,
+        key=lambda person: (
+            person["id"] != task["target_official_id"],
+            -hint_score(
+                task["input_hint"],
+                person["hometown"],
+                person["birth_ym"],
+                *person["recent_tenures"],
+            ),
+        ),
+    )
 
 
 def org_choices(conn: sqlite3.Connection, raw_name: str | None) -> tuple[dict | None, list[dict]]:
@@ -147,7 +161,11 @@ def date_warning(row: TenureInput) -> str | None:
 
 
 def tenure_change(
-    conn: sqlite3.Connection, official_id: str | None, row: TenureInput
+    conn: sqlite3.Connection,
+    official_id: str | None,
+    row: TenureInput,
+    *,
+    consider_role: bool = False,
 ) -> tuple[str, str | None]:
     if not official_id:
         return "added", None
@@ -157,7 +175,8 @@ def tenure_change(
     register_short_name(conn)
     old = conn.execute(
         """
-        SELECT id, end_ym, is_current, is_manually_edited, org_node_id, source_quote FROM tenures
+        SELECT id, end_ym, is_current, is_manually_edited, org_node_id, source_quote,
+            role_type, explicit_principal_name FROM tenures
         WHERE official_id=? AND record_kind=? AND title=? AND start_ym IS ? AND start_precision=?
           AND ((org_node_id IS NOT NULL AND org_node_id=?)
             OR ((org_node_id IS NULL OR ? IS NULL)
@@ -182,18 +201,29 @@ def tenure_change(
     previous = old[0]
     if start is None and row.source_quote != previous["source_quote"]:
         return "ambiguous", None
-    if row.end_ym is not None and previous["end_ym"] is None:
-        return ("manual", None) if previous["is_manually_edited"] else ("closed", previous["id"])
-    end, _ = normalize_month(row.end_ym, row.end_precision or row.date_precision, last=12)
-    if end != previous["end_ym"] or row.is_current != bool(previous["is_current"]):
-        return "conflict", None
-    if row.org_node_id and previous["org_node_id"] is None:
-        return (
-            ("manual", None)
-            if previous["is_manually_edited"]
-            else ("canonicalized", previous["id"])
+    closing = row.end_ym is not None and previous["end_ym"] is None
+    role_changed = consider_role and (
+        row.role_type != previous["role_type"]
+        or (
+            row.explicit_principal_name is not None
+            and row.explicit_principal_name != previous["explicit_principal_name"]
         )
-    return "same", None
+    )
+    if previous["org_node_id"] and not row.org_node_id and (closing or role_changed):
+        return "unresolved_org", None
+    end, _ = normalize_month(row.end_ym, row.end_precision or row.date_precision, last=12)
+    if not closing and (
+        end != previous["end_ym"] or row.is_current != bool(previous["is_current"])
+    ):
+        return "conflict", None
+    needs_org = row.org_node_id is not None and previous["org_node_id"] is None
+    if not (closing or needs_org or role_changed):
+        return "same", None
+    if previous["is_manually_edited"]:
+        return "manual", None
+    if closing:
+        return "closed", previous["id"]
+    return ("canonicalized" if needs_org else "role_update"), previous["id"]
 
 
 def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | None) -> dict | None:
@@ -239,9 +269,11 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
             else None
         )
         warning = date_warning(row)
-        change = (
-            None if warning == "日期格式不正确" else tenure_change(conn, suggested_target, row)[0]
-        )
+        change = None
+        if warning != "日期格式不正确":
+            change = tenure_change(
+                conn, suggested_target, row, consider_role=row.role_type != "other"
+            )[0]
         rows.append(
             {
                 **row.model_dump(exclude={"source_doc_id", "tenure_group_id"}),
@@ -291,6 +323,7 @@ def resolve_organization(conn: sqlite3.Connection, row: ReviewTenure) -> None:
 
 
 def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) -> str:
+    signature = review_signature(data)
     checks = preview(conn, task, source, data.official_id)
     if data.official is None and checks is None:
         raise HTTPException(422, "请填写人物及核对后的履历")
@@ -343,25 +376,31 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         if identity in seen:
             raise HTTPException(422, "同一次审核包含重复的履历段")
         seen.add(identity)
-        change, existing = tenure_change(conn, identifier, row)
+        change, existing = tenure_change(
+            conn, identifier, row, consider_role=row.confirm_role_change
+        )
+        if change == "unresolved_org":
+            raise HTTPException(409, "已有同名履历已绑定标准机构，请选定这段履历的机构再更新")
         if change in {"manual", "conflict", "ambiguous"}:
             raise HTTPException(409, "已有履历存在冲突，请在人物档案中核对后重新提交")
         if change == "same":
             continue
-        if change == "canonicalized":
-            facts.append({"id": existing, "org_node_id": row.org_node_id})
-            continue
-        if change == "closed":
-            update = {
-                "id": existing,
-                "end_ym": row.end_ym,
-                "end_precision": row.end_precision or row.date_precision,
-                "is_current": False,
-                "source_quote": quote,
-                "source_doc_id": source["id"],
-            }
+        if existing:
+            update: dict[str, str | int | bool | None] = {"id": existing}
+            if change == "closed":
+                update.update(
+                    end_ym=row.end_ym,
+                    end_precision=row.end_precision or row.date_precision,
+                    is_current=False,
+                    source_quote=quote,
+                    source_doc_id=source["id"],
+                )
             if row.org_node_id:
                 update["org_node_id"] = row.org_node_id
+            if row.confirm_role_change:
+                update["role_type"] = row.role_type
+                if row.explicit_principal_name is not None:
+                    update["explicit_principal_name"] = row.explicit_principal_name
             facts.append(update)
         else:
             tenure_id = new_id()
@@ -375,6 +414,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                             "remember_alias",
                             "new_org",
                             "confirm_date_evidence",
+                            "confirm_role_change",
                         }
                     ),
                     "id": tenure_id,
@@ -418,7 +458,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         UPDATE ingestion_tasks SET status='committed', official_id=?, commit_signature=?, display_name=?,
             updated_at=?, revision=revision+1 WHERE id=?
         """,
-        (identifier, review_signature(data), profile.name, now(), task["id"]),
+        (identifier, signature, profile.name, now(), task["id"]),
     )
     return identifier
 

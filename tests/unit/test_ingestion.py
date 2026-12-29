@@ -150,6 +150,7 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
                         "text": f'<ul><li><a href="/wiki/{other_title}">教育</a></li>'
                         '<li><a class="new" href="/w/index.php">未建词条</a>'
                         '<a href="/wiki/附带地区">附带地区</a></li>'
+                        '<li>只写人名，曾在<a href="/wiki/地名">地名</a>任职</li>'
                         f'<li><a href="/wiki/{title}">档案</a></li></ul>'
                     }
                 },
@@ -176,6 +177,17 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
     with instance.client() as client:
         assert instance.login(client).is_success
         setup_model(client)
+        town = post(
+            client,
+            "/api/orgs",
+            {
+                "node_type": "region",
+                "region_level": "city",
+                "name": "兰岫市",
+            },
+        )
+        post(client, "/api/officials", {"name": "沈汐如"})
+        local = post(client, "/api/officials", {"name": "沈汐如", "hometown_region_id": town["id"]})
         task = post(client, TASKS, {"input_name": "沈汐如", "input_hint": "兰岫"})
         assert process_next(client.app)
         choice = details(client, task)
@@ -204,6 +216,7 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
         assert final["status"] == "pending_review"
         assert final["source"]["external_id"] == "Q4103162"
         assert final["source"]["raw_text"] == RAW
+        assert final["draft"]["matches"][0]["id"] == local["id"]
 
 
 def test_30_line_batch_deduplicates_and_resumes(instance, offline):
@@ -603,3 +616,157 @@ def test_wikipedia_rate_limit_pauses_only_wiki_work_after_restart(instance, offl
         assert details(client, second)["status"] == "queued"
         assert details(client, paste)["status"] == "pending_review"
     assert [request.url.host for request in seen] == ["zh.wikipedia.org", "model.example.test"]
+
+
+def test_successor_without_new_date_cannot_inherit_previous_roles_dates(instance, offline):
+    raw = "沈汐如。2012年5月至2015年3月任云笙市财政局副局长，后任云笙市财政局局长。"
+
+    def handler(request):
+        return reply(
+            {
+                "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_text": "2012年5月",
+                        "end_text": "2015年3月",
+                    }
+                ],
+            }
+        )
+
+    seen = offline(handler)
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        ready = details(client, task)
+        assert ready["status"] == "failed"
+        assert len(seen) == 2
+
+
+def test_bound_organization_and_existing_role_require_an_explicit_choice(instance, offline):
+    text = "沈汐如。2014年起任兰岫市委办副主任。"
+    draft = {
+        "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+        "tenures": [
+            {
+                "raw_org_name": "兰岫市委办",
+                "title": "副主任",
+                "source_quote": text,
+                "start_text": "2014年",
+            }
+        ],
+    }
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        org = post(client, "/api/orgs", {"name": "兰岫市委办公室", "node_type": "org"})
+        first = post(client, TASKS, {"input_raw_text": text})
+        assert process_next(client.app)
+        ready = details(client, first)
+        row = {
+            "raw_org_name": "兰岫市委办",
+            "title": "副主任",
+            "source_quote": text,
+            "start_ym": 2014,
+            "org_node_id": org["id"],
+        }
+        saved = post(
+            client,
+            TASKS + "/" + first["id"] + "/commit",
+            {
+                "revision": ready["revision"],
+                "decision": "new",
+                "tenures": [row],
+            },
+        )
+        closing = "沈汐如。2014年至2020年任兰岫市委办副主任。"
+        draft["tenures"][0].update(source_quote=closing, end_text="2020年")
+        later = post(client, TASKS, {"input_raw_text": closing})
+        assert process_next(client.app)
+        ready = details(client, later)
+        path = TASKS + "/" + later["id"] + "/commit"
+        body = {
+            "revision": ready["revision"],
+            "decision": "merge",
+            "official_id": saved["official_id"],
+        }
+        assert (
+            client.post(
+                path,
+                json={
+                    **body,
+                    "tenures": [
+                        {**row, "org_node_id": None, "source_quote": closing, "end_ym": 2020}
+                    ],
+                },
+            ).status_code
+            == 409
+        )
+        fixed = {**row, "source_quote": closing, "end_ym": 2020, "role_type": "deputy_leader"}
+        post(client, path, {**body, "tenures": [{**fixed, "confirm_role_change": True}]})
+        profile_path = "/api/officials/" + saved["official_id"]
+        assert client.get(profile_path).json()["tenures"][0]["role_type"] == "deputy_leader"
+        next_task = post(client, TASKS, {"input_raw_text": closing})
+        assert process_next(client.app)
+        ready = details(client, next_task)
+        post(
+            client,
+            TASKS + "/" + next_task["id"] + "/commit",
+            {
+                **body,
+                "revision": ready["revision"],
+                "tenures": [{**fixed, "role_type": "hub_staff", "confirm_role_change": True}],
+            },
+        )
+        profile = client.get(profile_path).json()
+        assert len(profile["tenures"]) == 1
+        assert profile["tenures"][0]["role_type"] == "hub_staff"
+
+
+def test_retry_after_creating_a_standard_organization_returns_same_receipt(instance, offline):
+    offline(lambda _: reply(fixture_draft()))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        region = post(
+            client,
+            "/api/orgs",
+            {
+                "name": "兰岫市",
+                "node_type": "region",
+                "region_level": "city",
+            },
+        )
+        task = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        ready = details(client, task)
+        body = {
+            "revision": ready["revision"],
+            "decision": "new",
+            "tenures": [
+                {
+                    "title": "联络科科长",
+                    "raw_org_name": "兰岫市委办",
+                    "start_ym": 2014,
+                    "end_ym": 2016,
+                    "source_quote": ready["draft"]["tenures"][0]["source_quote"],
+                    "new_org": {
+                        "name": "兰岫市委办公室",
+                        "node_type": "org",
+                        "region_id": region["id"],
+                    },
+                    "remember_alias": True,
+                }
+            ],
+        }
+        path = TASKS + "/" + task["id"] + "/commit"
+        receipt = post(client, path, body)
+        assert post(client, path, body) == receipt
+        orgs = client.get("/api/orgs").json()["items"]
+        assert sum(org["name"] == "兰岫市委办公室" for org in orgs) == 1
