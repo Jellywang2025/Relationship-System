@@ -104,7 +104,8 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await expect(page.getByRole("region", { name: "双人履历比较" }).getByText(/重合 39 个月/).first()).toBeVisible();
   const transfer = page.getByRole("region", { name: "双人履历比较" }).getByRole("list", { name: "异地跟随调动" });
   await expect.soft(transfer.getByText("林向衡先调任", { exact: true })).toBeVisible({ timeout: 1600 });
-  await expect.soft(transfer.getByText("洛汀市委 → 临浦市委常委会", { exact: true })).toBeVisible({ timeout: 1600 });
+  await expect.soft(transfer.getByText("栖云省 / 洛汀市 / 洛汀市委 → 栖云省 / 临浦市 / 临浦市委常委会", { exact: true }))
+    .toBeVisible({ timeout: 1600 });
   const related = page.getByRole("region", { name: "关联人物" });
   await related.getByRole("link", { name: /沈怀舟/ }).click();
   await expect(page.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toBeVisible();
@@ -301,6 +302,26 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     page.once("dialog", (dialog) => dialog.accept());
     await comparison.getByRole("button", { name: "排除误报" }).click();
     await expect(related.getByRole("link", { name: /沈怀舟/ })).toHaveCount(0);
+
+    const oldDept = await create(page, "orgs", {
+      name: "组织部", node_type: "org", region_id: city, parent_id: city, org_category: "org_dept",
+    });
+    const nextDept = await create(page, "orgs", {
+      name: "组织部", node_type: "org", region_id: destination, parent_id: destination, org_category: "org_dept",
+    });
+    const lead = await create(page, "officials", { name: "简宁舟" });
+    const peer = await create(page, "officials", { name: "温以澜" });
+    await tenure(lead, oldDept, "部长", 200801, 201012, 7, "top_leader");
+    await tenure(lead, nextDept, "部长", 201101, 201312, 7, "top_leader");
+    await tenure(peer, oldDept, "副部长", 200801, 201012, 5, "deputy_leader");
+    await tenure(peer, nextDept, "副部长", 201101, 201312, 5, "deputy_leader");
+    await page.goto(`/officials/${lead}?compare=${peer}`);
+    const sameMonth = page.getByRole("region", { name: "双人履历比较" }).getByRole("list", { name: "异地跟随调动" });
+    await expect(sameMonth).toBeVisible();
+    await expect.soft(sameMonth.getByText("同月调任，月内先后待核实", { exact: true })).toBeVisible({ timeout: 1600 });
+    await expect.soft(sameMonth.getByText(/先调任|随后调入/)).toHaveCount(0, { timeout: 1600 });
+    await expect.soft(sameMonth.getByText("栖云省 / 洛汀市 / 组织部 → 栖云省 / 临浦市 / 组织部", { exact: true }))
+      .toHaveCount(2, { timeout: 1600 });
 
     const before = {
       evidence: await read(page, `officials/${a}/relations`),

@@ -82,6 +82,11 @@
   content: ""; position: absolute; right: -1px; top: -5px;
   border-block: 4px solid transparent; border-left: 7px solid var(--danger);
 }
+.swim-same-month { position: absolute; top: 52%; z-index: 1; }
+.swim-same-month::after {
+  content: ""; position: absolute; left: 50%; top: -4px; width: 8px; height: 8px;
+  background: var(--danger); border-radius: 50%; transform: translateX(-50%);
+}
 .swim-lane { display: contents; }
 .swim-person { grid-column: 1; display: flex; flex-direction: column; justify-content: center; padding: 6px; }
 .swim-person small { color: var(--muted); }

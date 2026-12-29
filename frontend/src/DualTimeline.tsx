@@ -3,11 +3,25 @@ import type { CSSProperties } from "react";
 import { dateLabel, ranks, type Org, type Profile, type Tenure } from "./recordUi";
 import { evidenceRange, monthIndex, type Evidence } from "./relationship";
 
-function institution(term: Tenure | undefined, orgNames: Map<string, string>) {
-  return term && ((term.org_node_id && orgNames.get(term.org_node_id)) || term.raw_org_name);
+function institutionPath(term: Tenure | undefined, orgs: Map<string, Org>) {
+  if (!term) return null;
+  const org = term.org_node_id ? orgs.get(term.org_node_id) : undefined;
+  if (!org) return term.raw_org_name;
+  const path = new Map<string, string>();
+  function includeAncestors(id: string | null) {
+    while (id && !path.has(id)) {
+      const node = orgs.get(id);
+      if (!node) break;
+      path.set(id, node.name);
+      id = node.parent_id ?? node.region_id;
+    }
+  }
+  includeAncestors(org.id);
+  includeAncestors(org.region_id);
+  return [...path.values()].reverse().join(" / ");
 }
 
-function transferPosts(profiles: Profile[], row: Evidence, orgNames: Map<string, string>) {
+function transferPosts(profiles: Profile[], row: Evidence, orgs: Map<string, Org>) {
   return [row.leader_id, row.follower_id].flatMap((id) => {
     const person = profiles.find((profile) => profile.id === id);
     if (!person) return [];
@@ -15,14 +29,14 @@ function transferPosts(profiles: Profile[], row: Evidence, orgNames: Map<string,
     const next = person.tenures.find((term) => term.id === row.official_a_tenure_id || term.id === row.official_b_tenure_id);
     return [{
       name: person.name,
-      origin: institution(previous, orgNames),
-      destination: institution(next, orgNames) || row.region_name || row.org_name,
+      origin: institutionPath(previous, orgs),
+      destination: institutionPath(next, orgs) || row.region_name || row.org_name,
       leading: id === row.leader_id,
     }];
   });
 }
 
-function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMonth: number) {
+function plottedTerms(profile: Profile, orgs: Map<string, Org>, currentMonth: number) {
   return profile.tenures.flatMap((term) => {
     const start = term.start_ym;
     const end = term.is_current ? currentMonth : term.end_ym;
@@ -33,7 +47,7 @@ function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMo
       start: monthIndex(start),
       end: monthIndex(end),
       title: term.title,
-      org: institution(term, orgNames),
+      org: (term.org_node_id && orgs.get(term.org_node_id)?.name) || term.raw_org_name,
       rank: ranks[group?.max_rank_level ?? term.rank_level],
       dates: dateLabel(start, term.start_precision) + "–" + (term.is_current ? "至今" : dateLabel(end, term.end_precision)),
     }];
@@ -43,8 +57,8 @@ function plottedTerms(profile: Profile, orgNames: Map<string, string>, currentMo
 export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile; evidence: Evidence[]; orgs: Org[] }) {
   const today = new Date();
   const currentMonth = today.getUTCFullYear() * 100 + today.getUTCMonth() + 1;
-  const orgNames = new Map(orgs.map((org) => [org.id, org.name]));
-  const lanes = [a, b].map((person) => ({ person, terms: plottedTerms(person, orgNames, currentMonth) }));
+  const organizations = new Map(orgs.map((org) => [org.id, org]));
+  const lanes = [a, b].map((person) => ({ person, terms: plottedTerms(person, organizations, currentMonth) }));
   const windows = new Map<string, { row: Evidence; start: number; end: number }>();
   for (const row of evidence) {
     if (row.start_ym === null || row.end_ym === null) continue;
@@ -55,6 +69,7 @@ export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile;
       { row, start: monthIndex(row.start_ym), end: monthIndex(row.end_ym) });
   }
   const bands = [...windows.values()];
+  const transfers = bands.filter(({ row }) => row.mode === "transfer");
   const intervals = [
     ...lanes.flatMap((lane) => lane.terms),
     ...bands,
@@ -84,8 +99,9 @@ export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile;
           {years.map((year) => <i key={year} className="swim-tick" style={{ left: span(year * 12, year * 12).left }} />)}
           {bands.filter(({ row }) => row.overlap_months !== null).map(({ row, start, end }, index) =>
             <i className="swim-overlap" key={row.rule + index} style={span(start, end)} />)}
-          {bands.filter(({ row }) => row.mode === "transfer").map(({ row, start, end }, index) =>
-            <i className="swim-follow" key={row.rule + index} style={span(start, end)} />)}
+          {transfers.map(({ row, start, end }, index) =>
+            <i className={row.follow_lag_months === 0 ? "swim-same-month" : "swim-follow"}
+              key={row.rule + index} style={span(start, end)} />)}
         </div>
         {lanes.map(({ person, terms }, index) => {
           const tracks: number[] = [];
@@ -113,17 +129,24 @@ export function DualTimeline({ a, b, evidence, orgs }: { a: Profile; b: Profile;
       <div className="records-controls swim-marks">{bands.map(({ row }, index) => <span
         key={row.rule + index} className={row.overlap_months !== null ? "relation-tag strong" : "relation-tag medium"}>
         <span className="numeric">{evidenceRange(row)}</span> · {row.overlap_months !== null
-          ? "重合 " + row.overlap_months + " 个月" : "间隔 " + row.follow_lag_months + " 个月"}
+          ? "重合 " + row.overlap_months + " 个月"
+          : row.follow_lag_months === 0 ? "同月变动" : "间隔 " + row.follow_lag_months + " 个月"}
       </span>)}</div>
-      {bands.some(({ row }) => row.mode === "transfer") && <ul className="transfer-events" aria-label="异地跟随调动">
-        {bands.filter(({ row }) => row.mode === "transfer").map(({ row }, index) =>
-          <li key={index}>
-            <strong className="numeric">{evidenceRange(row)} · 间隔 {row.follow_lag_months} 个月</strong>
-            {transferPosts([a, b], row, orgNames).map(({ name, leading, origin, destination }, side) => <p key={side}>
-              <strong>{name}{leading ? "先调任" : "随后调入"}</strong>
-              <span>{origin && destination ? origin + " → " + destination : destination ?? "任职地待核实"}</span>
+      {transfers.length > 0 && <ul className="transfer-events" aria-label="异地跟随调动">
+        {transfers.map(({ row }, index) => {
+          const sameMonth = row.follow_lag_months === 0;
+          const roles = sameMonth ? ["（参照任职）", "（关联任职）"] : ["先调任", "随后调入"];
+          return <li key={index}>
+            <div className="evidence-line">
+              <strong className="numeric">{evidenceRange(row)}</strong>
+              <span>{sameMonth ? "同月调任，月内先后待核实" : "间隔 " + row.follow_lag_months + " 个月"}</span>
+            </div>
+            {transferPosts([a, b], row, organizations).map(({ name, leading, origin, destination }, side) => <p key={side}>
+              <strong>{name}{roles[leading ? 0 : 1]}</strong>
+              <span>{origin ?? "出发机构待核实"} → {destination ?? "调入机构待核实"}</span>
             </p>)}
-          </li>)}
+          </li>;
+        })}
       </ul>}
     </>}
   </section>;

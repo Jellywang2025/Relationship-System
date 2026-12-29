@@ -20,7 +20,9 @@ export function EvidenceSummary({ row }: { row: Evidence }) {
     {row.region_name && row.region_name !== row.org_name && <span>{row.region_name}</span>}
     {row.org_name && <span>{row.org_name}</span>}
     {row.overlap_months !== null && <strong className="numeric strong-text">重合 {row.overlap_months} 个月</strong>}
-    {row.follow_lag_months !== null && <strong className="numeric strong-text">间隔 {row.follow_lag_months} 个月</strong>}
+    {row.follow_lag_months !== null && <strong className="numeric strong-text">
+      {row.follow_lag_months === 0 ? "同月变动" : "间隔 " + row.follow_lag_months + " 个月"}
+    </strong>}
   </span>;
 }
 
@@ -35,12 +37,18 @@ export function RelationEvidence({ edge, people, compact = false }: { edge: Edge
   const rows = [...edge.evidence].sort((a, b) => priority(a) - priority(b));
   const show = compact ? 3 : rows.length;
   function card(row: Evidence, index: number) {
+    const sameMonth = row.follow_lag_months === 0;
+    let title = rules[row.rule];
+    if (row.mode === "transfer") title = "异地跟随调动";
+    if (row.mode === "promotion") title = sameMonth ? "同月共事与升迁" : "共事后升迁";
     return <article className={"evidence-card " + edgeTone(edge)} key={row.rule + index}>
       <div className="record-heading">
-        <strong>{row.mode === "transfer" ? "异地跟随调动" : row.mode === "promotion" ? "共事后升迁" : rules[row.rule]}</strong>
+        <strong>{title}</strong>
       </div>
       <EvidenceSummary row={row} />
-      {row.leader_id && row.follower_id && <p>{name(row.leader_id)} → {name(row.follower_id)}</p>}
+      {row.leader_id && row.follower_id && <p>{sameMonth
+        ? `${name(row.leader_id)}（参照任职） · ${name(row.follower_id)}（关联任职）`
+        : `${name(row.leader_id)} → ${name(row.follower_id)}`}</p>}
       {compact ? row.official_a_title && row.official_b_title &&
         <p>{name(edge.official_a_id)} · {row.official_a_title} ↔ {name(edge.official_b_id)} · {row.official_b_title}</p> :
         (["a", "b"] as const).map((side) => {
