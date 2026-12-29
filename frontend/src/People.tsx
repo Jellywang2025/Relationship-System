@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   type Archive, type Education, type Items, type Org, type Person, type Profile, dateLabel,
-  field, label, listField, Loading, nullable, numeric, Options, OrgOptions, ranks, RecordForm,
+  field, label, listField, Loading, NameList, nullable, numeric, Options, OrgOptions, ranks, RecordForm,
   removeRecord, saveRecord, statuses, useAction, useLoad,
 } from "./recordUi";
 import { Career } from "./Career";
@@ -120,7 +120,7 @@ function ProfileEditor({ profile, orgs, onSaved }: { profile: Profile; orgs: Org
       onSaved();
     })}>
       <label>姓名<input name="name" required maxLength={256} defaultValue={profile.name} /></label>
-      <label>曾用名（逗号分隔）<input name="aliases" defaultValue={profile.aliases.join("，")} /></label>
+      <NameList name="aliases" title="曾用名" initial={profile.aliases} />
       <label>性别<input name="gender" maxLength={256} defaultValue={profile.gender ?? ""} /></label>
       <label>出生年月<input name="birth" inputMode="numeric" pattern="[0-9]{4}(-[0-9]{2})?"
         placeholder="YYYY 或 YYYY-MM" defaultValue={profile.birth_ym ? dateLabel(profile.birth_ym) : ""} /></label>

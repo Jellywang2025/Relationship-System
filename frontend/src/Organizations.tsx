@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Items, type Org, Options, OrgOptions, Loading, RecordForm, field,
+import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, field,
   nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label } from "./recordUi";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
@@ -43,7 +43,7 @@ function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (i
         <Options values={categories} />
       </select></label>
       <label>行政层级<input type="number" name="rank" min="0" max="11" defaultValue={org?.admin_level ?? 0} /></label>
-      <label>别名（逗号分隔）<input name="aliases" defaultValue={org?.aliases.join("，")} /></label>
+      <NameList name="aliases" title="别名" initial={org?.aliases ?? []} />
       <label>历史沿革组<input name="lineage" list="lineage-groups" maxLength={256} defaultValue={org?.lineage_group_id ?? ""} /></label>
       <datalist id="lineage-groups">{[...new Set(orgs.flatMap((node) => node.lineage_group_id || []))]
         .map((value) => <option key={value} value={value} />)}</datalist>

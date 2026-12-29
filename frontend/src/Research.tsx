@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { requestJson } from "./api";
 import {
   type Archive, type Items, type Person, type Profile, type Relation, directions, field, label,
-  listField, Loading, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
+  listField, Loading, NameList, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
   saveRecord, sourceTypes, timestamp, useAction, useLoad,
 } from "./recordUi";
 
@@ -87,8 +87,10 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
   const action = useAction();
   const [baseline, setBaseline] = useState(profile);
   const [revision, setRevision] = useState(0);
+  const [memos, setMemos] = useState<Partial<Pick<Profile, "family_notes" | "business_notes">>>({});
   function accept(current: Profile) {
     setBaseline(current);
+    setMemos({});
     setRevision((value) => value + 1);
     refresh();
   }
@@ -96,7 +98,7 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
     {action.message}
     <RecordForm key={revision} button="保存研判备注" busy={action.busy} submit={(data) => void action.run(async () => {
       const expected: { tags?: string[]; topics?: string[] } = {};
-      const values: Partial<Pick<Profile, "tags" | "topics" | "family_notes" | "business_notes">> = {};
+      const values: Partial<Pick<Profile, "tags" | "topics" | "family_notes" | "business_notes">> = { ...memos };
       for (const key of ["tags", "topics"] as const) {
         const value = listField(data, key);
         if (JSON.stringify(value) !== JSON.stringify(baseline[key])) {
@@ -104,19 +106,19 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
           expected[key] = baseline[key];
         }
       }
-      const family = nullable(data, "family");
-      const business = nullable(data, "business");
-      if (family !== baseline.family_notes) values.family_notes = family;
-      if (business !== baseline.business_notes) values.business_notes = business;
       const current = Object.keys(values).length
         ? await saveRecord<Profile>(path, { ...values, expected_research: expected }, "PATCH")
         : await requestJson<Profile>(path);
       accept(current);
     })}>
-      <label>标签（逗号分隔）<input name="tags" defaultValue={baseline.tags.join("，")} /></label>
-      <label>专题（逗号分隔）<input name="topics" defaultValue={baseline.topics.join("，")} /></label>
-      <label>家族与亲属备注<textarea name="family" rows={3} maxLength={100000} defaultValue={baseline.family_notes ?? ""} /></label>
-      <label>关联企业与商界备注<textarea name="business" rows={3} maxLength={100000} defaultValue={baseline.business_notes ?? ""} /></label>
+      <NameList name="tags" title="标签" initial={baseline.tags} />
+      <NameList name="topics" title="专题" initial={baseline.topics} />
+      <label>家族与亲属备注<textarea rows={3} maxLength={100000}
+        value={(memos.family_notes === undefined ? baseline.family_notes : memos.family_notes) ?? ""}
+        onChange={(event) => setMemos({ ...memos, family_notes: event.target.value || null })} /></label>
+      <label>关联企业与商界备注<textarea rows={3} maxLength={100000}
+        value={(memos.business_notes === undefined ? baseline.business_notes : memos.business_notes) ?? ""}
+        onChange={(event) => setMemos({ ...memos, business_notes: event.target.value || null })} /></label>
     </RecordForm>
     <button className="button secondary record-add" type="button" disabled={action.busy}
       onClick={() => void action.run(async () => accept(await requestJson<Profile>(path)), "已重新读取研判备注")}>

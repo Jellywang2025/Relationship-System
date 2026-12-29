@@ -124,7 +124,28 @@ export function numeric(data: FormData, name: string) {
   return value === null ? null : Number(value.replace("-", ""));
 }
 export function listField(data: FormData, name: string) {
-  return [...new Set(field(data, name).split(/[，,、\n]/u).map((item) => item.trim()).filter(Boolean))];
+  return JSON.parse(String(data.get(name) ?? "[]")) as string[];
+}
+export function NameList({ name, title, initial }: { name: string; title: string; initial: string[] }) {
+  const sequence = useRef(initial.length);
+  const [entries, setEntries] = useState(() => initial.map((value, key) => ({ key, value })));
+  return <fieldset className="name-list">
+    <legend>{title}</legend>
+    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value.trim()).filter(Boolean))} />
+    {entries.map(({ key, value }, index) => <div className="name-entry" key={key}>
+      <textarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
+        onChange={(event) => {
+          const next = event.target.value;
+          setEntries((items) => items.map((entry) => entry.key === key ? { key, value: next } : entry));
+        }} />
+      <button type="button" className="button subtle" aria-label={`移除${title} ${index + 1}`}
+        onClick={() => setEntries((items) => items.filter((entry) => entry.key !== key))}>移除</button>
+    </div>)}
+    <button type="button" className="button secondary record-add" disabled={entries.length >= 100} onClick={() => {
+      const key = sequence.current++;
+      setEntries((items) => [...items, { key, value: "" }]);
+    }}>添加{title}</button>
+  </fieldset>;
 }
 export function dateLabel(ym: number | null, precision?: string) {
   if (!ym) return "未知";
@@ -159,7 +180,9 @@ export function RecordForm({ submit, children, button, busy, className = "form-g
     submit(new FormData(event.currentTarget), event.currentTarget);
   }
   return <form className={className} onSubmit={handle}>
-    {children}<div className="whole"><button className="button primary" disabled={busy}>{button}</button></div>
+    <fieldset className="record-form-fields" disabled={busy}>
+      {children}<div className="whole"><button className="button primary" disabled={busy}>{button}</button></div>
+    </fieldset>
   </form>;
 }
 export function Loading({ busy, error }: { busy: boolean; error?: string }) {

@@ -254,6 +254,12 @@ img, svg { vertical-align: middle; }
 }
 .records-panel details > :not(summary) { margin-block: 8px; }
 .records-panel fieldset { min-width: 0; border: 1px solid var(--border); }
+.records-panel .record-form-fields {
+  display: contents; border: 0; padding: 0; margin: 0;
+}
+.name-list { border-radius: 8px; }
+.name-entry { display: flex; align-items: start; gap: 4px; margin-bottom: 8px; }
+.name-entry textarea { min-width: 0; }
 .record-add { justify-self: start; }
 .archive-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .career-line { border-left: 2px solid var(--border); padding-left: 16px; }
