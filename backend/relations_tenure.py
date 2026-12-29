@@ -1,30 +1,14 @@
 """审核、黄金评测和落库共用的任期、日期与行政级别派生。"""
 
 import json
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from sqlite3 import Connection
 
 from fastapi import HTTPException
 
-from backend.records_models import current_month, month_index, normalize_month, normalize_short_name
-
-RANK_LABELS = (
-    "科员",
-    "副乡科级",
-    "正乡科级",
-    "副县处级",
-    "正县处级",
-    "副厅局级",
-    "正厅局级",
-    "副省部级",
-    "正省部级",
-    "副国级",
-    "正国级",
-)
-EXPLICIT_RANK = re.compile(r"[（(](?:职级[：:]?)?(" + "|".join(RANK_LABELS) + r")[）)]")
-PRIMARY_ROLES = {"top_leader", "deputy_leader", "dept_head"}
+from backend.rank_reference import rank_suggestion as rank_suggestion
+from backend.records_models import current_month, month_index, normalize_month
 
 
 def year_month(index: int) -> int:
@@ -65,61 +49,6 @@ def normalized_dates(row: dict) -> dict:
         result[f"{side}_ym"] = value
         result[f"{side}_precision"] = precision
     return result
-
-
-def rank_suggestion(
-    row: dict, org: dict | None, reference: str, *, action: str | None = None
-) -> int:
-    """只有可定位的明示级别、参考表或标准机构职务才提供建议。"""
-    if row["record_kind"] != "employment":
-        return 0
-    title = row["title"]
-    for text in (title, row.get("source_quote") or ""):
-        pattern = (
-            EXPLICIT_RANK if text == title else re.compile(re.escape(title) + EXPLICIT_RANK.pattern)
-        )
-        if match := pattern.search(text):
-            return RANK_LABELS.index(match[1]) + 1
-    if row["is_acting"] or action in {"挂职", "借调", "代市长"}:
-        return 0
-    try:
-        mapping = json.loads(reference)
-    except ValueError:
-        mapping = {}
-    if isinstance(mapping, dict):
-        catalog = mapping.get("organizations")
-        if org is None and isinstance(catalog, list) and row.get("raw_org_name"):
-            raw = normalize_short_name(row["raw_org_name"])
-            matches = []
-            for entry in catalog:
-                if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
-                    continue
-                aliases = entry.get("aliases")
-                names = [entry["name"], *(aliases if isinstance(aliases, list) else [])]
-                if raw in {normalize_short_name(name) for name in names if isinstance(name, str)}:
-                    matches.append(entry)
-            if len(matches) > 1:
-                return 0
-            if len(matches) == 1:
-                org = matches[0]
-        if isinstance(mapping.get("ranks"), dict):
-            mapping = mapping["ranks"]
-        name = org["name"] if org else row.get("raw_org_name")
-        entries = mapping.get(name)
-        rank = entries.get(title) if isinstance(entries, dict) else None
-        if type(rank) is int and 0 <= rank <= 11:
-            return rank
-    if title in {"科员", "正科级", "副科级", "正处级", "副处级"}:
-        return {"科员": 1, "正科级": 3, "副科级": 2, "正处级": 5, "副处级": 4}[title]
-    if title in RANK_LABELS:
-        return RANK_LABELS.index(title) + 1
-    level = org.get("admin_level") if org else None
-    if type(level) is int and 0 < level <= 11:
-        if row["role_type"] in {"top_leader", "dept_head"}:
-            return level
-        if row["role_type"] == "deputy_leader":
-            return max(0, level - 1)
-    return 0
 
 
 @dataclass(slots=True)
