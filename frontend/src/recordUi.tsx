@@ -131,7 +131,7 @@ export function NameList({ name, title, initial }: { name: string; title: string
   const [entries, setEntries] = useState(() => initial.map((value, key) => ({ key, value })));
   return <fieldset className="name-list">
     <legend>{title}</legend>
-    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value.trim()).filter(Boolean))} />
+    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value).filter(Boolean))} />
     {entries.map(({ key, value }, index) => <div className="name-entry" key={key}>
       <textarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
         onChange={(event) => {

@@ -119,14 +119,17 @@ def write_profile(
     birth, precision = normalize_month(data.birth_ym, birth_precision, last=1)
     if birth is not None and precision == "year":
         birth -= 1
-    values = encode(data.model_dump(), "aliases", "education")
+    profile = data.model_dump()
+    if existing is None or data.aliases != existing["aliases"]:
+        profile["aliases"] = list(dict.fromkeys(data.aliases))
+    values = encode(profile, "aliases", "education")
     values.update(
         birth_ym=birth,
         birth_precision=precision,
         updated_at=now(),
         name_pinyin=" ".join(
             "".join(lazy_pinyin(name, style=Style.NORMAL)).casefold()
-            for name in (data.name, *data.aliases)
+            for name in (data.name, *profile["aliases"])
         ),
     )
     if existing is None:
@@ -144,18 +147,25 @@ def write_research(
     row = conn.execute(
         "SELECT * FROM official_research WHERE official_id=?", (identifier,)
     ).fetchone()
-    values = {k: v for k, v in wire(row).items() if k != "official_id"} if row else {}
+    values = (
+        {k: v for k, v in wire(row).items() if k != "official_id"}
+        if row
+        else ResearchInput().model_dump()
+    )
     if expected and any(
-        values.get(key, []) != baseline
-        for key, baseline in expected.model_dump(exclude_none=True).items()
+        values[key] != baseline for key, baseline in expected.model_dump(exclude_unset=True).items()
     ):
-        raise HTTPException(409, "标签或专题已被修改，请重新读取研判备注")
+        raise HTTPException(409, "研判备注已被修改，请重新读取后保存")
     data = parse(ResearchInput, {**values, **changes})
+    research = data.model_dump()
+    for key in ("tags", "topics"):
+        if research[key] != values[key]:
+            research[key] = list(dict.fromkeys(research[key]))
     save(
         conn,
         "official_research",
         identifier,
-        encode(data.model_dump(), "tags", "topics"),
+        encode(research, "tags", "topics"),
         update=row is not None,
         key="official_id",
     )

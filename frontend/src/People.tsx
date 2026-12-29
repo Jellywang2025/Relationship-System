@@ -58,9 +58,9 @@ export function People() {
               onChange={(event) => change(key, event.target.value)}>
               <option value="">不限</option>{ranks.map((rank, index) => <option key={rank} value={index}>{rank}</option>)}
             </select></label>)}
-          <label>标签<input maxLength={256} value={parameters.get("tag") ?? ""}
+          <label>标签<textarea rows={1} maxLength={256} value={parameters.get("tag") ?? ""}
             onChange={(event) => change("tag", event.target.value)} /></label>
-          <label>专题<input maxLength={256} value={parameters.get("topic") ?? ""}
+          <label>专题<textarea rows={1} maxLength={256} value={parameters.get("topic") ?? ""}
             onChange={(event) => change("topic", event.target.value)} /></label>
         </div>
       </details>
@@ -73,8 +73,12 @@ export function People() {
       <ul className="record-list">{result.data.items.map((person) => <li key={person.id}>
         <Link className="record-link" to={`/officials/${person.id}`}>{person.name}</Link>
         <p>{person.current_title || label(statuses, person.current_status)}</p>
-        <p className="muted">{[ranks[person.highest_rank_level], person.hometown_name,
-          ...person.tags, ...person.topics].filter(Boolean).join(" · ")}</p>
+        <p className="muted">{[ranks[person.highest_rank_level], person.hometown_name].filter(Boolean).join(" · ")}</p>
+        {(person.tags.length > 0 || person.topics.length > 0) && <div className="records-controls">
+          {([["tag", "标签", person.tags], ["topic", "专题", person.topics]] as const).map(([filter, title, names]) =>
+            [...new Set(names)].map((name) => <button key={`${filter}-${name}`} type="button" className="button subtle"
+              aria-label={`按${title}筛选 ${name}`} onClick={() => change(filter, name)}>{name}</button>))}
+        </div>}
       </li>)}</ul>
     </section>}
   </div>;

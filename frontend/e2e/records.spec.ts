@@ -11,6 +11,8 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
 }, testInfo) => {
   test.setTimeout(60000);
   const topicName = "合成、核验专题";
+  const literalTopic = "\ufeff原始专题";
+  const multilineTopic = "两行专题\n第二行";
   await page.goto("/orgs");
   await signIn(page);
   await page.getByRole("button", { name: "新建机构" }).click();
@@ -77,12 +79,25 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await phone.getByLabel("家族与亲属备注").fill("  手机端新增独立备注  ");
     await phone.getByRole("button", { name: "保存研判备注" }).click();
     await expect(phone.getByText("已保存", { exact: true })).toBeVisible();
+    const literalResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: literalTopic } });
+    expect(literalResponse.ok()).toBeTruthy();
+    expect((await literalResponse.json()).topics).toContain(literalTopic);
+    const multilineResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: multilineTopic } });
+    expect(multilineResponse.ok()).toBeTruthy();
     await phone.reload();
     await phone.getByRole("button", { name: "私有研判" }).click();
     await expect.soft(phone.getByLabel("家族与亲属备注")).toHaveValue("  手机端新增独立备注  ");
+    await phone.getByLabel("家族与亲属备注").fill("已撤销的暂存备注");
+    await phone.getByLabel("家族与亲属备注").fill("  手机端新增独立备注  ");
+    const concurrent = await page.request.patch(`/api${profile}`, { data: { family_notes: "另一端新家族备注" } });
+    expect(concurrent.ok()).toBeTruthy();
     await phone.getByLabel("关联企业与商界备注").fill("单独新增企业备注");
     await phone.getByRole("button", { name: "保存研判备注" }).click();
     await expect(phone.getByText("已保存", { exact: true })).toBeVisible();
+    const after = await page.request.get(`/api${profile}`);
+    const saved = await after.json();
+    expect.soft(saved.topics).toContain(literalTopic);
+    expect.soft(saved.family_notes).toBe("另一端新家族备注");
     if (process.env.APP_E2E_SCREENSHOTS)
       await page.screenshot({ path: testInfo.outputPath("timeline-desktop.png"), fullPage: true });
 
@@ -94,6 +109,15 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await page.getByText("筛选条件", { exact: true }).click();
     await page.getByLabel("专题", { exact: true }).fill(topicName);
     await expect(page.getByRole("link", { name: "演练人物甲" })).toBeVisible();
+    const [exactMatch] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/search" && url.searchParams.get("topic") === multilineTopic;
+      }, { timeout: 8000 }),
+      page.getByRole("button", { name: "按专题筛选 两行专题 第二行", exact: true }).click(),
+    ]);
+    expect(exactMatch.ok()).toBeTruthy();
+    expect((await exactMatch.json()).items).toHaveLength(1);
   } finally {
     await mobile.close();
   }

@@ -268,6 +268,17 @@ def test_research_rejects_stale_topic_replacement_without_touching_other_fields(
         )
         assert updated.status_code == 200
         assert updated.json()["topics"] == ["已复核"]
+        stale_memo = client.patch(
+            path,
+            json={
+                "family_notes": "迟到修改",
+                "expected_research": {"family_notes": "旧版家族备注"},
+            },
+        )
+        assert stale_memo.status_code == 409
+        assert client.get(path).json()["family_notes"] == "独立修改"
+        duplicate = client.patch(path, json={"tags": ["重复标签", " 重复标签 "]})
+        assert duplicate.json()["tags"] == ["重复标签"]
 
 
 def test_reviewed_quote_follows_its_new_archived_source(instance):

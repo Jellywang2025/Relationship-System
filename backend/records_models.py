@@ -109,6 +109,8 @@ class ResearchInput(Input):
 class ResearchPreconditions(Input):
     tags: Names | None = None
     topics: Names | None = None
+    family_notes: Text | None = None
+    business_notes: Text | None = None
 
 
 class ArchiveInput(Input):

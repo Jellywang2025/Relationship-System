@@ -8,6 +8,11 @@ import {
 } from "./recordUi";
 
 type Note = { id: string; content_md: string; created_at: string; updated_at: string };
+type ResearchFields = Pick<Profile, "tags" | "topics" | "family_notes" | "business_notes">;
+
+function memoText(value: string | null) {
+  return (value ?? "").replace(/\r\n?/gu, "\n");
+}
 
 export function QuickNote({ path, refresh }: { path: string; refresh?: () => void }) {
   const action = useAction();
@@ -97,8 +102,15 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
   return <section className="panel stack records-panel"><h2>档案私有备注</h2>
     {action.message}
     <RecordForm key={revision} button="保存研判备注" busy={action.busy} submit={(data) => void action.run(async () => {
-      const expected: { tags?: string[]; topics?: string[] } = {};
-      const values: Partial<Pick<Profile, "tags" | "topics" | "family_notes" | "business_notes">> = { ...memos };
+      const expected: Partial<ResearchFields> = {};
+      const values: Partial<ResearchFields> = {};
+      for (const key of ["family_notes", "business_notes"] as const) {
+        const value = memos[key];
+        if (value !== undefined && memoText(value) !== memoText(baseline[key])) {
+          values[key] = value;
+          expected[key] = baseline[key];
+        }
+      }
       for (const key of ["tags", "topics"] as const) {
         const value = listField(data, key);
         if (JSON.stringify(value) !== JSON.stringify(baseline[key])) {
