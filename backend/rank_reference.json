@@ -1,0 +1,35 @@
+{
+  "description": "按通常机构设置及正副职对应关系给出待审核的岗位行政级别建议。普通市按地级市作为缺省参考，遇特殊层级、临时任职或依据不足须核对。岗位建议不代表个人实际职务层次、职级或待遇。",
+  "rank_labels": {
+    "11": "正国级", "10": "副国级", "9": "正省部级", "8": "副省部级",
+    "7": "正厅局级", "6": "副厅局级", "5": "正县处级", "4": "副县处级",
+    "3": "正乡科级", "2": "副乡科级", "1": "科员", "0": "未知或需人工确认"
+  },
+  "scope_levels": {
+    "中央": {"department": 9},
+    "省级": {"leadership": 9, "department": 7, "office": 7},
+    "直辖市": {"leadership": 9},
+    "副省级市": {"leadership": 8},
+    "地级": {"leadership": 7, "department": 5, "office": 5},
+    "县级": {"leadership": 5, "department": 3, "office": 3},
+    "乡级": {"leadership": 3}
+  },
+  "positions": {
+    "党委": {"principal": ["书记"], "deputy": ["副书记", "常委"]},
+    "省政府": {"principal": ["省长"], "deputy": ["副省长"]},
+    "自治区政府": {"principal": ["主席"], "deputy": ["副主席"]},
+    "市政府": {"principal": ["市长"], "deputy": ["副市长"], "other": {"地级": {"秘书长": 5}}},
+    "县政府": {"principal": ["县长"], "deputy": ["副县长"]},
+    "区政府": {"principal": ["区长"], "deputy": ["副区长"]},
+    "乡政府": {"principal": ["乡长"], "deputy": ["副乡长"]},
+    "镇政府": {"principal": ["镇长"], "deputy": ["副镇长"]},
+    "人大常委会": {"principal": ["主任"], "deputy": ["副主任"]},
+    "政协": {"principal": ["主席"], "deputy": ["副主席"]},
+    "部": {"principal": ["部长"], "deputy": ["副部长"]},
+    "厅": {"principal": ["厅长"], "deputy": ["副厅长"], "other": {"省级": {"处长": 5, "副处长": 4}}},
+    "局": {"principal": ["局长"], "deputy": ["副局长"]},
+    "办公室": {"principal": ["主任"], "deputy": ["副主任"]}
+  },
+  "ranks": {},
+  "organizations": []
+}

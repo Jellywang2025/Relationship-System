@@ -17,16 +17,13 @@ from backend.outbound import (
     probe_wikipedia,
     validate_outbound_url,
 )
+from backend.rank_reference import DEFAULT_RANK_REFERENCE, effective_rank_reference
 
 DEFAULT_PROMPT = (
     "从给定公开原文抽取人物基本信息、任职和学习经历、同期兼职及相关证据。"
     "保留原文、原单位名称和日期精度。无依据的字段留空，不把未知结束时间当作至今。"
     "借调与正式任职、学习与培训分别记录。职务和服务对象分开，附原文摘录。"
     "按指定 JSON 结构输出。"
-)
-DEFAULT_RANK_REFERENCE = (
-    "11 正国级；10 副国级；9 正省部级；8 副省部级；7 正厅局级；"
-    "6 副厅局级；5 正县处级；4 副县处级；3 正乡科级；2 副乡科级；1 科员；0 未知。"
 )
 MASK = "****"
 SECRET_ADDRESSES = {
@@ -119,6 +116,7 @@ def _runtime_from_row(conn: Connection, row) -> RuntimeSettings:
     if row is None or _open(conn, "key_check", row["key_check"]) != KEY_CHECK:
         raise RuntimeError("主密钥检查失败")
     data = {name: row[name] for name in SETTING_FIELDS}
+    data["rank_reference"] = effective_rank_reference(data["rank_reference"])
     data["proxy_enabled"] = bool(data["proxy_enabled"])
     stale_addresses = set()
     try:
@@ -166,6 +164,7 @@ def _masked(conn: Connection) -> dict[str, str | int | bool | None]:
     row = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
     runtime = _runtime_from_row(conn, row)
     result = {name: row[name] for name in SETTING_FIELDS if name not in SECRET_ADDRESSES}
+    result["rank_reference"] = runtime.rank_reference
     result["proxy_enabled"] = bool(result["proxy_enabled"])
     for name in SECRET_ADDRESSES:
         result[name] = MASK if row[name] is not None else None

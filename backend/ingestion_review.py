@@ -121,23 +121,26 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
     )
 
 
-def org_choices(conn: sqlite3.Connection, raw_name: str | None) -> tuple[dict | None, list[dict]]:
+def org_choices(
+    conn: sqlite3.Connection, raw_name: str | None
+) -> tuple[dict | None, list[dict], bool]:
     if not raw_name or not (name := normalize_short_name(raw_name)):
-        return None, []
+        return None, [], False
     register_short_name(conn)
     exact = conn.execute(
         """
-        SELECT id, name, admin_level FROM org_nodes WHERE short_name(name)=?
-        UNION SELECT o.id, o.name, o.admin_level FROM org_aliases a JOIN org_nodes o ON o.id=a.org_node_id
+        SELECT id, name, admin_level, node_type FROM org_nodes WHERE short_name(name)=?
+        UNION SELECT o.id, o.name, o.admin_level, o.node_type
+          FROM org_aliases a JOIN org_nodes o ON o.id=a.org_node_id
           WHERE short_name(a.alias_name)=?
         ORDER BY name, id
         """,
         (name, name),
     ).fetchall()
     if len(exact) == 1:
-        return dict(exact[0]), []
+        return dict(exact[0]), [], False
     if exact:
-        return None, list(map(dict, exact))
+        return None, [{k: row[k] for k in ("id", "name", "admin_level")} for row in exact], True
     similar = conn.execute(
         """
         SELECT id, name FROM org_nodes
@@ -146,7 +149,7 @@ def org_choices(conn: sqlite3.Connection, raw_name: str | None) -> tuple[dict | 
         """,
         (name, name),
     )
-    return None, list(map(dict, similar))
+    return None, list(map(dict, similar)), False
 
 
 def date_warning(row: TenureInput) -> str | None:
@@ -267,11 +270,11 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
     rows = []
     for extracted in draft.tenures:
         row = proposal(extracted)
-        exact, choices = org_choices(conn, row.raw_org_name)
+        exact, choices, ambiguous = org_choices(conn, row.raw_org_name)
         if exact:
             row.org_node_id = exact["id"]
         row.rank_level = rank_suggestion(
-            row.model_dump(), exact, reference, action=extracted.action
+            row.model_dump(), exact, reference, action=extracted.action, ambiguous=ambiguous
         )
         principal = extracted.principal
         supported_principal = (
@@ -293,7 +296,9 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
         rows.append(
             {
                 **row.model_dump(exclude={"source_doc_id", "tenure_group_id"}),
-                "org_exact": exact,
+                "org_exact": {k: exact[k] for k in ("id", "name", "admin_level")}
+                if exact
+                else None,
                 "org_choices": choices,
                 "date_warning": warning,
                 "change": change,
@@ -319,7 +324,7 @@ def resolve_organization(conn: sqlite3.Connection, row: ReviewTenure) -> None:
             raise HTTPException(422, "新建机构与已有机构只能选择一项")
         if row.new_org.node_type == "region":
             raise HTTPException(422, "请在机构树中维护行政区划")
-        exact, choices = org_choices(conn, row.new_org.name)
+        exact, choices, _ = org_choices(conn, row.new_org.name)
         if exact or choices and any(node["name"] == row.new_org.name for node in choices):
             raise HTTPException(409, "该标准机构已存在，请选择已有机构")
         row.org_node_id = new_id()
