@@ -1,6 +1,6 @@
 import { BookOpen, Cable, RotateCcw, Save, Waypoints } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { explain, jsonBody, requestJson } from "./api";
+import { ApiError, explain, jsonBody, requestJson } from "./api";
 import { Feedback, PageTitle } from "./Workspace";
 
 type SecretName = "llm_api_key" | "proxy_username" | "proxy_password";
@@ -34,12 +34,15 @@ export function Settings() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [conflict, setConflict] = useState(false);
 
   async function load() {
     setError("");
     setBusy("load");
     try {
       setSaved(await requestJson<SettingsData>("/api/settings"));
+      setDraft({});
+      setConflict(false);
     } catch (cause) {
       setError(explain(cause));
     } finally {
@@ -112,7 +115,16 @@ export function Settings() {
     setStatus("");
     try {
       if (action === "save" || action === "reset-defaults") {
-        const options = action === "save" ? jsonBody("PATCH", draft) : { method: "POST" };
+        const expectedAddresses: Partial<Pick<SettingsData, "llm_base_url" | "proxy_url">> = {};
+        if (draft.llm_api_key !== undefined || draft.llm_base_url !== undefined) {
+          expectedAddresses.llm_base_url = current.llm_base_url;
+        }
+        if (draft.proxy_username !== undefined || draft.proxy_password !== undefined || draft.proxy_url !== undefined) {
+          expectedAddresses.proxy_url = current.proxy_url;
+        }
+        const options = action === "save"
+          ? jsonBody("PATCH", { ...draft, expected_addresses: expectedAddresses })
+          : { method: "POST" };
         const path = action === "save" ? "/api/settings" : "/api/settings/reset-defaults";
         setSaved(await requestJson<SettingsData>(path, options));
         setDraft({});
@@ -125,6 +137,7 @@ export function Settings() {
       }
     } catch (cause) {
       setError(explain(cause));
+      if (cause instanceof ApiError && cause.status === 409) setConflict(true);
     } finally {
       setBusy("");
     }
@@ -132,7 +145,7 @@ export function Settings() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (changed) void operate("save");
+    if (changed && !conflict) void operate("save");
   }
 
   return (
@@ -144,11 +157,16 @@ export function Settings() {
             <Feedback error={error} status={status} />
             {changed && !error && !status && <p className="muted">有未保存的更改</p>}
           </div>
-          <button className="button primary" type="submit" disabled={!changed || Boolean(busy)}>
+          {conflict && (
+            <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={load}>
+              刷新设置
+            </button>
+          )}
+          <button className="button primary" type="submit" disabled={!changed || Boolean(busy) || conflict}>
             <Save size={17} aria-hidden="true" /> {busy === "save" ? "正在保存…" : "保存设置"}
           </button>
         </div>
-        <fieldset disabled={Boolean(busy)} className="panel">
+        <fieldset disabled={Boolean(busy) || conflict} className="panel">
           <legend><span><Cable size={19} aria-hidden="true" /> 模型接口</span></legend>
           <p className="muted section-intro">使用兼容 OpenAI 的 HTTPS 接口抽取公开履历。</p>
           {current.llm_credentials_need_update && (
@@ -176,7 +194,7 @@ export function Settings() {
             </button>
           </div>
         </fieldset>
-        <fieldset disabled={Boolean(busy)} className="panel">
+        <fieldset disabled={Boolean(busy) || conflict} className="panel">
           <legend><span><Waypoints size={19} aria-hidden="true" /> 维基百科代理</span></legend>
           <label className="check-row">
             <input type="checkbox" checked={value("proxy_enabled")}
@@ -204,7 +222,7 @@ export function Settings() {
             </button>
           </div>
         </fieldset>
-        <fieldset disabled={Boolean(busy)} className="panel">
+        <fieldset disabled={Boolean(busy) || conflict} className="panel">
           <legend><span><BookOpen size={19} aria-hidden="true" /> 抽取指令与定级参考</span></legend>
           <div className="form-grid">
             <label className="whole">抽取指令

@@ -42,6 +42,18 @@ test("same store through desktop settings, mobile backup, restore and password c
   await signIn(phone, initialPassword);
   await expect(phone.getByLabel("模型名称")).toHaveValue(mode);
   await expect(phone.getByLabel("API Key")).toHaveAttribute("placeholder", "已保存");
+  await page.getByLabel("API Base URL").fill("https://confirmed.example.test/v1");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(rebind).toBeVisible();
+  await phone.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));
+  await phone.getByRole("button", { name: "保存设置" }).click();
+  await expect(phone.getByRole("alert")).toContainText("服务地址已被修改");
+  await phone.getByRole("button", { name: "刷新设置" }).click();
+  await expect(phone.getByLabel("API Base URL")).toHaveValue("https://confirmed.example.test/v1");
+  await expect(phone.getByLabel("API Key")).toHaveValue("");
+  await phone.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));
+  await phone.getByRole("button", { name: "保存设置" }).click();
+  await expect(phone.getByRole("status")).toContainText("设置已保存");
   await phone.getByRole("link", { name: "备份与恢复" }).click();
   await expect(phone.getByRole("heading", { name: "备份与恢复" })).toBeVisible();
   expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

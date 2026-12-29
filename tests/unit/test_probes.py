@@ -121,6 +121,7 @@ def test_switching_addresses_blocks_old_credentials_even_when_patch_preserves_th
                 "llm_api_key": None,
                 "proxy_username": "current-user",
                 "proxy_password": None,
+                "expected_addresses": {"proxy_url": "http://new-proxy.example.test:8080"},
             },
         )
         assert rebound.is_success
@@ -153,3 +154,89 @@ def test_probe_has_a_deadline_for_a_dripping_response(monkeypatch):
     assert result.ok is False
     assert result.detail == "连接超时"
     assert result.latency_ms < 2400
+
+
+def test_stale_client_cannot_bind_model_or_proxy_credentials_to_another_address(
+    instance, monkeypatch
+):
+    from backend import settings
+
+    probes = []
+
+    async def offline_probe(*args, **kwargs):
+        probes.append(True)
+        return settings.Probe(False, 0, "离线替身")
+
+    monkeypatch.setattr(settings, "probe_llm", offline_probe)
+    monkeypatch.setattr(settings, "probe_wikipedia", offline_probe)
+
+    with instance.client() as desktop, instance.client() as phone:
+        assert instance.login(desktop).is_success
+        assert instance.login(phone).is_success
+        assert desktop.patch(
+            "/api/settings",
+            json={
+                "llm_base_url": "https://old.example.test/v1",
+                "llm_model": "fixture-model",
+                "llm_api_key": "initial-key",
+                "proxy_enabled": True,
+                "proxy_url": "http://old-proxy.example.test:8080",
+                "proxy_username": "initial-user",
+                "proxy_password": "initial-password",
+            },
+        ).is_success
+        view = desktop.get("/api/settings").json()
+        assert phone.patch(
+            "/api/settings",
+            json={
+                "llm_base_url": "https://new.example.test/v1",
+                "proxy_url": "http://new-proxy.example.test:8080",
+            },
+        ).is_success
+        phone_view = phone.get("/api/settings").json()
+
+        for field, credentials in (
+            ("llm_base_url", {"llm_api_key": "edited-key"}),
+            ("proxy_url", {"proxy_username": "edited-user", "proxy_password": "edited-password"}),
+        ):
+            blind = desktop.patch("/api/settings", json=credentials)
+            assert blind.status_code == 409
+            stale = desktop.patch(
+                "/api/settings",
+                json={
+                    **credentials,
+                    "expected_addresses": {field: view[field]},
+                },
+            )
+            assert stale.status_code == 409
+            assert "刷新" in stale.json()["detail"]
+
+        assert phone.get("/api/settings").json() == phone_view
+        with phone.app.state.database.read() as conn:
+            current = settings.read_runtime_settings(conn)
+            assert current.llm_api_key is None
+            assert current.proxy_username is None
+            assert current.proxy_password is None
+        for path in ("test-llm", "test-wikipedia"):
+            assert phone.post(f"/api/settings/{path}").status_code == 422
+        assert probes == []
+
+        fixed = phone.patch(
+            "/api/settings",
+            json={
+                "llm_base_url": "https://confirmed.example.test/v1",
+                "llm_api_key": "confirmed-key",
+                "proxy_username": "confirmed-user",
+                "proxy_password": "confirmed-password",
+                "expected_addresses": {
+                    field: phone_view[field] for field in ("llm_base_url", "proxy_url")
+                },
+            },
+        )
+        assert fixed.is_success
+        with phone.app.state.database.read() as conn:
+            current = settings.read_runtime_settings(conn)
+            assert current.llm_base_url == "https://confirmed.example.test/v1"
+            assert current.llm_api_key == "confirmed-key"
+            assert current.proxy_username == "confirmed-user"
+            assert current.proxy_password == "confirmed-password"

@@ -1,7 +1,7 @@
 import json
 import secrets
 from dataclasses import dataclass, field, fields
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from cryptography.exceptions import InvalidTag
@@ -59,6 +59,7 @@ SETTING_FIELDS = tuple(
     item.name for item in fields(RuntimeSettings) if item.name not in REBIND_FLAGS
 )
 ShortText = Annotated[str, Field(max_length=1024)]
+AddressField = Literal["llm_base_url", "proxy_url"]
 
 
 class SettingsPatch(BaseModel):
@@ -74,6 +75,7 @@ class SettingsPatch(BaseModel):
     proxy_password: ShortText | None = Field(default=None, repr=False)
     extraction_prompt: str = Field(default=DEFAULT_PROMPT, min_length=1, max_length=64_000)
     rank_reference: str = Field(default=DEFAULT_RANK_REFERENCE, max_length=64_000)
+    expected_addresses: dict[AddressField, ShortText] = Field(default_factory=dict)
 
     @field_validator("llm_api_key")
     @classmethod
@@ -182,6 +184,15 @@ def _setting_url(value: str, *, proxy: bool = False) -> str:
     return str(parsed).rstrip("/")
 
 
+def _checked_address(name: str, value: str) -> str:
+    try:
+        return _setting_url(value, proxy=name == "proxy_url")
+    except OutboundURLRejected as exc:
+        raise HTTPException(422, str(exc)) from None
+    except httpx.InvalidURL:
+        raise HTTPException(422, "地址格式不正确") from None
+
+
 @router.get("")
 def get_settings(request: Request):
     with read_db(request) as conn:
@@ -190,22 +201,27 @@ def get_settings(request: Request):
 
 @router.patch("")
 def update_settings(patch: SettingsPatch, request: Request):
-    data = patch.model_dump(exclude_unset=True)
+    data = patch.model_dump(exclude_unset=True, exclude={"expected_addresses"})
+    expected = {
+        address: _checked_address(address, value)
+        for address, value in patch.expected_addresses.items()
+    }
     with write_db(request) as conn:
         row = conn.execute("SELECT llm_base_url, proxy_url FROM settings WHERE id = 1").fetchone()
+        for address_field, seen in expected.items():
+            if seen != row[address_field]:
+                raise HTTPException(409, "服务地址已被修改，请刷新设置后重填凭据")
         for name in ("llm_base_url", "proxy_url"):
             if name in data:
-                try:
-                    data[name] = _setting_url(data[name], proxy=name == "proxy_url")
-                except (OutboundURLRejected, httpx.InvalidURL) as exc:
-                    detail = str(exc) if isinstance(exc, OutboundURLRejected) else "地址格式不正确"
-                    raise HTTPException(422, detail) from None
+                data[name] = _checked_address(name, data[name])
 
         for name, address_field in SECRET_ADDRESSES.items():
             if data.get(name) == MASK:
                 del data[name]
             elif data.get(name) is not None:
-                binding = data.get(address_field, row[address_field])
+                binding = data.get(address_field, expected.get(address_field))
+                if binding is None:
+                    raise HTTPException(409, "请刷新设置并确认凭据对应的服务地址")
                 payload = json.dumps({"address": binding, "value": data[name]}, ensure_ascii=False)
                 data[name] = _seal(conn, name, payload.encode("utf-8"))
 
