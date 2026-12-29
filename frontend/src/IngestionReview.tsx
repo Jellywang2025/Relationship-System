@@ -165,7 +165,7 @@ export function IngestionReview({ task, busy, next, submit }: {
   const nextKey = useRef(rows.length);
   const [decision, decide] = useState<{ name: string; choice: Choice }>();
   const [profileConfirmed, confirmProfile] = useState<Partial<Pick<Profile, "birth_ym" | "current_status">>>({});
-  const [diff, setDiff] = useState<ReviewRow[]>([]);
+  const [archiveDiff, setArchiveDiff] = useState<{ id: string; rows: ReviewRow[] }>();
   const [diffError, setDiffError] = useState("");
   const [groupRanks, setGroupRanks] = useState<Record<string, number | null>>({});
   const orgs = useLoad<Items<Organization>>("/api/orgs");
@@ -185,6 +185,7 @@ export function IngestionReview({ task, busy, next, submit }: {
   const choice = decision?.name === official.name ? decision.choice :
     draft && official.name === draft.official.name && !matches.length ? "new" : undefined;
   const target = choice && choice !== "new" ? choice : undefined;
+  const diff = archiveDiff && archiveDiff.id === target ? archiveDiff.rows : [];
   const existingProfile = matches.find((person) => person.id === target);
   const profileChanges = (["birth_ym", "current_status"] as const).filter((key) =>
     existingProfile && official[key] !== null && official[key] !== existingProfile[key]);
@@ -192,12 +193,12 @@ export function IngestionReview({ task, busy, next, submit }: {
   useEffect(() => {
     if (!target) return;
     const controller = new AbortController();
-    setDiff([]);
+    setArchiveDiff(undefined);
     setDiffError("");
     void requestJson<Detail>(taskPath(taskId) + "?official_id=" + encodeURIComponent(target), {
       signal: controller.signal,
     }).then((detail) => {
-      if (!controller.signal.aborted) setDiff(detail.draft?.tenures ?? []);
+      if (!controller.signal.aborted) setArchiveDiff({ id: target, rows: detail.draft?.tenures ?? [] });
     }).catch((error) => {
       if (!controller.signal.aborted) setDiffError(explain(error));
     });
@@ -256,10 +257,7 @@ export function IngestionReview({ task, busy, next, submit }: {
             <input type="radio" name="person" required value={person.id} checked={choice === person.id}
               onChange={() => {
                 decide({ name: official.name, choice: person.id }); confirmProfile({});
-                setRows((previous) => previous.map((row) => ({
-                  ...row, confirm_role_change: false, rankEdited: false,
-                  rank_level: draft?.tenures[row.key]?.rank_level ?? 0,
-                })));
+                setRows((previous) => previous.map((row) => ({ ...row, confirm_role_change: false })));
               }} />
             <span><strong>合并至 {person.name}</strong>
               <small>{dateLabel(person.birth_ym)} · {person.hometown ?? "籍贯未记录"}</small>

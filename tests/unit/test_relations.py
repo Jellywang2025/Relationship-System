@@ -1,3 +1,6 @@
+import pytest
+
+
 def post(client, path, **payload):
     response = client.post("/api" + path, json=payload)
     assert response.status_code == 201, response.text
@@ -16,7 +19,15 @@ def add_tenure(client, person, title, start, end, **fields):
     )
 
 
-def test_secretary_evidence_stays_with_its_subject(instance):
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "李甲于2021年1月至2021年12月任陈丙的秘书。",
+        "李甲于2021年1月至2021年12月，任陈丙的秘书。",
+        "2021年1月至2021年12月，李甲任陈丙的秘书。",
+    ],
+)
+def test_secretary_evidence_stays_with_its_subject(instance, quote):
     with instance.client() as client:
         instance.login(client)
         a, b = [post(client, "/officials", name=name)["id"] for name in ("李甲", "陈丙")]
@@ -29,14 +40,7 @@ def test_secretary_evidence_stays_with_its_subject(instance):
             source_quote="李甲任办公室秘书，王乙任陈丙的秘书。",
         )
         assert read(client, f"/officials/{a}/relations") == {"items": []}
-        add_tenure(
-            client,
-            a,
-            "秘书",
-            202101,
-            202112,
-            source_quote="李甲于2021年1月至2021年12月任陈丙的秘书。",
-        )
+        add_tenure(client, a, "秘书", 202101, 202112, source_quote=quote)
         (edge,) = read(client, f"/officials/{a}/relations")["items"]
         assert edge["matched_rules"] == ["SECRETARY_AIDE"]
         assert edge["evidence"][0]["principal_id"] == b

@@ -4,7 +4,8 @@ import { expect, test } from "@playwright/test";
 
 const text = "贺澄仪，1971年8月生，青岚澄屿人。\n\n" +
   "2011年至2013年任澄屿市委办综合科科长；2013年5月至2016年9月任澄屿市委办副主任；" +
-  "2016年9月至2020年4月任白岚县委书记；2020年4月至今任临杉市政府常务副市长。";
+  "2016年9月至2020年4月任白岚县委书记；2020年4月至今任临杉市政府常务副市长。\n" +
+  "2009年1月至2010年12月任澄屿档案局档案员。";
 
 test.use({ viewport: { width: 1280, height: 1024 }, deviceScaleFactor: 2 });
 
@@ -66,7 +67,17 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
     await phone.close();
   }
 
+  await page.getByRole("button", { name: "添加履历段", exact: true }).click();
+  const blankEditor = page.getByText("编辑 新增履历", { exact: true }).locator("..");
+  await blankEditor.getByLabel("职务或学习内容", { exact: true }).fill("档案员");
+  const addedEditor = page.getByText("编辑 档案员", { exact: true }).locator("..");
+  await addedEditor.getByLabel("原始机构名", { exact: true }).fill("澄屿档案局");
+  await addedEditor.getByLabel("开始年月", { exact: true }).fill("200901");
+  await addedEditor.getByLabel("结束年月", { exact: true }).fill("201012");
+  await addedEditor.getByLabel("人工级别", { exact: true }).fill("5");
   await page.getByRole("radio", { name: /合并至 贺澄仪/ }).check();
+  await expect(addedEditor.getByLabel("人工级别", { exact: true })).toHaveValue("5");
+  await addedEditor.getByLabel("原文摘录", { exact: true }).fill("2009年1月至2010年12月任澄屿档案局档案员。");
   await expect(page.getByRole("cell", { name: "无变动" })).toBeVisible();
   await page.getByRole("checkbox", { name: /更新出生年月/ }).check();
   await page.getByText("贺澄仪 · 编辑资料").click();
@@ -89,7 +100,8 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
   await expect(page.getByRole("button", { name: "陆绮湉 · 待人工核对" })).toHaveAttribute("aria-pressed", "true");
   const stored = await page.request.get("/api/officials/" + profile);
   const saved = await stored.json();
-  expect(saved.tenures).toHaveLength(4);
+  expect(saved.tenures).toHaveLength(5);
+  expect(saved.tenures.find((row: { title: string }) => row.title === "档案员").rank_level).toBe(5);
   expect(saved.tenures.find((row: { title: string }) => row.title === "综合科科长").rank_level).toBe(5);
   expect(saved.birth_ym).toBe(197110);
   expect(saved.tenures.filter((row: { org_node_id: string }) => row.org_node_id === office)).toHaveLength(2);
