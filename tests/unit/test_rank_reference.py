@@ -141,6 +141,45 @@ def test_verified_special_city_level_takes_priority_over_the_city_default():
     )
 
 
+def test_canonical_lookup_preserves_explicit_locality_in_the_original_name():
+    canonical = {"name": "潋砚市人民政府", "admin_level": 0}
+    row = employment("潋砚市（县级市）人民政府", "副市长")
+    assert rank_suggestion(row, canonical, RuntimeSettings().rank_reference) == 4
+
+
+def test_catalog_fills_unknown_level_for_the_same_canonical_institution():
+    canonical = {"name": "潋砚市人民政府", "admin_level": 0}
+    reference = json.loads(RuntimeSettings().rank_reference)
+    reference["organizations"] = [{"name": canonical["name"], "admin_level": 8}]
+    row = employment("潋砚市府", "副市长")
+    assert rank_suggestion(row, canonical, json.dumps(reference)) == 7
+
+
+def test_explicit_rank_maps_full_party_name_and_short_title_prefix():
+    name = "中共潋砚市委员会"
+    row = employment(name, "市委副书记", source_quote=f"任{name}副书记（正厅局级）。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 7
+
+
+def test_explicit_rank_does_not_cross_a_suffix_match_inside_another_institution():
+    name = "潋砚市人民政府"
+    row = employment(
+        name, "副市长", source_quote=f"任{name}副市长；曾任新{name}副市长（正厅局级）。"
+    )
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 6
+
+
+def test_secondment_to_the_same_org_can_precede_the_title_clause():
+    row = employment(ORG, TITLE, source_quote=f"借调至{ORG}，任{ORG}{TITLE}。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 0
+
+
+def test_representative_office_title_is_not_an_acting_appointment():
+    name = "晴峡产业联络中心"
+    reference = json.dumps({name: {"代表处主任": 5}})
+    assert rank_suggestion(employment(name, "代表处主任"), None, reference) == 5
+
+
 def stage_review(client, draft):
     response = client.post("/api/ingestion/tasks", json={"input_raw_text": f"{PERSON}。{QUOTE}"})
     assert response.status_code == 201, response.text
