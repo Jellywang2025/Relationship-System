@@ -23,7 +23,8 @@ RANK_NAMES = {
 }
 EXPLICIT_RANK = r"[（(](?:职级[：:]?)?(" + "|".join(RANK_NAMES) + r")[）)]"
 APPOINTMENT_BOUNDARY = (
-    r"(?:^|[\s、，,。；;：:]|\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|任|担任|出任|当选为|在|到)\s*"
+    r"(?:^|[\s、，,。；;：:]|\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|"
+    r"任命[^\n、，,。；;：:]{0,24}为|任|担任|出任|当选为|在|到)\s*"
 )
 SHARED_TITLE_PREFIX = re.compile(
     r"^(?:[省市州县区旗]委|[乡镇]党委|[省市县区乡镇]政府|人大常委会|政协)"
@@ -32,12 +33,15 @@ TEMPORARY = re.compile(
     r"挂职|借调|代理|代行|暂代|代任|临时|主持工作|代(?:[省市县区乡镇部厅局处科]长|书记|主任|主席|秘书长)"
 )
 TEMPORARY_LINK = re.compile(r"(?:挂职|借调)(?:锻炼|工作)?(?:期间)?$")
-TEMPORARY_ENDED = re.compile(r"结束|期满|完成|返岗")
+TEMPORARY_ENDED = re.compile(
+    r"(?:结束|完成)(?:了)?(?:挂职|借调)(?:锻炼|工作)?|"
+    r"(?:挂职|借调)(?:锻炼|工作)?(?:期满|结束|完毕)"
+)
 NON_STANDARD = re.compile(
     r"大学|学院|党校|学校|医院|公司|集团|企业|联席会议|领导小组|筹备|临时|"
     r"开发区|经开区|高新区|示范区|试验区|新区|园区|派驻|派出"
 )
-CITY_EXCEPTIONS = re.compile(r"县级市|直辖市|副省级|计划单列|省直管")
+CITY_EXCEPTIONS = re.compile(r"县级(?=市|行政区|建制|区划)|直辖市|副省级|计划单列|省直管")
 CITY_ANNOTATION = re.compile(r"市[（(](地级市|县级市|副省级市|直辖市)[）)]")
 LOCALITY = re.compile(
     r"[\u3400-\u9fff]{1,24}?(自治区|自治州|自治县|省|市|县|区|旗|乡|镇)"
@@ -149,20 +153,22 @@ def temporary_appointment(row: dict, action: str | None) -> bool:
         return True
     raw = row.get("raw_org_name") or ""
     destination = r"(?:借调|挂职)(?:到|至|于)\s*" + re.escape(raw) + "$"
+    appointment = r"^(?:期间)?(?:任|担任)\s*"
+    short_appointment = appointment + re.escape(title) + r"(?![\u3400-\u9fff])"
     for sentence in re.split(r"[。；;\n]", row.get("source_quote") or ""):
         previous = ""
         for clause in re.split(r"[，,]", sentence):
-            clause = clause.strip()
-            if raw in clause and title in clause:
-                if TEMPORARY.search(clause):
+            clause = TEMPORARY_ENDED.sub("", clause).strip()
+            full_appointment = raw in clause and title in clause
+            if full_appointment and TEMPORARY.search(clause):
+                return True
+            if re.match(appointment, clause):
+                if full_appointment and TEMPORARY_LINK.search(previous):
                     return True
                 if (
-                    re.match(r"^(?:期间)?(?:任|担任)", clause)
-                    and (
-                        TEMPORARY_LINK.search(previous)
-                        or (raw and re.search(destination, previous))
-                    )
-                    and not TEMPORARY_ENDED.search(previous)
+                    raw
+                    and re.search(destination, previous)
+                    and (full_appointment or re.match(short_appointment, clause))
                 ):
                     return True
             previous = clause

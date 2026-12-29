@@ -180,6 +180,33 @@ def test_representative_office_title_is_not_an_acting_appointment():
     assert rank_suggestion(employment(name, "代表处主任"), None, reference) == 5
 
 
+def test_explicit_grade_after_the_appointment_formula():
+    name = "潋砚市人民政府"
+    row = employment(name, "副市长", source_quote=f"决定任命{PERSON}为{name}副市长（正厅局级）。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 7
+
+
+def test_conflicting_county_level_statement_blocks_the_city_default():
+    name = "潋砚市人民政府"
+    row = employment(name, "副市长", source_quote=f"任{name}副市长（该市为县级行政区）。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 0
+
+
+def test_secondment_destination_establishes_institution_for_the_next_clause():
+    name = "潋砚市财政局"
+    row = employment(name, "副局长", source_quote=f"借调至{name}，任副局长。")
+    assert rank_suggestion(row, None, RuntimeSettings().rank_reference) == 0
+    permanent = employment(name, "副局长", source_quote=f"借调至{name}，后来正式任{name}副局长。")
+    assert rank_suggestion(permanent, None, RuntimeSettings().rank_reference) == 4
+
+
+def test_ended_secondment_does_not_block_the_following_regular_appointment():
+    name = "潋砚市财政局"
+    row = employment(name, "副局长", source_quote=f"借调期满后正式任{name}副局长。")
+    confirmed = {"name": name, "admin_level": 5}
+    assert rank_suggestion(row, confirmed, RuntimeSettings().rank_reference, action="任") == 4
+
+
 def stage_review(client, draft):
     response = client.post("/api/ingestion/tasks", json={"input_raw_text": f"{PERSON}。{QUOTE}"})
     assert response.status_code == 201, response.text
