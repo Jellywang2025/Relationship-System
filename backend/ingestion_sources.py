@@ -1,6 +1,8 @@
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from time import monotonic, sleep
 from typing import TypeGuard
@@ -37,6 +39,24 @@ RISK_MARKER = re.compile(
 
 class CollectionError(Exception):
     pass
+
+
+class WikipediaBackoff(CollectionError):
+    def __init__(self, retry_after: str | None):
+        super().__init__("维基百科暂时限流，其他来源可继续处理")
+        seconds = 5.0
+        if retry_after:
+            try:
+                if retry_after.isdecimal() and len(retry_after) <= 10:
+                    seconds = float(retry_after)
+                else:
+                    until = parsedate_to_datetime(retry_after)
+                    seconds = (
+                        until.replace(tzinfo=until.tzinfo or UTC) - datetime.now(UTC)
+                    ).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                pass
+        self.seconds = max(1.0, seconds)
 
 
 @dataclass(frozen=True)
@@ -92,7 +112,7 @@ def source_target(raw: str, *, host: str | None = None, redirect: bool = False) 
         and parts.hostname == host
         and redirect
         and parts.path == "/w/api.php"
-        and parse_qs(parts.query).get("action") == ["query"]
+        and parse_qs(parts.query).get("action") in (["query"], ["parse"])
     ):
         return target
     raise OutboundURLRejected("仅支持获准的维基百科及百度百科词条地址")
@@ -126,7 +146,7 @@ def read_body(response: httpx.Response, timeout: int) -> bytes:
 
 def source_get(
     client: httpx.Client, raw: str, host: str, pace: Pace, timeout: int
-) -> tuple[bytes, str] | None:
+) -> tuple[bytes, str, str | None] | None:
     target = source_target(raw, host=host, redirect=True)
     visited = set()
     for _ in range(4):
@@ -135,6 +155,9 @@ def source_get(
         visited.add(target)
         pace.before_request()
         with client.stream("GET", target) as response:
+            retry_after = response.headers.get("retry-after")
+            if host == WIKI_HOST and response.status_code in {429, 503}:
+                raise WikipediaBackoff(retry_after)
             if host == BAIKE_HOST and response.status_code in RISK_STATUS | {404, 410}:
                 return None
             if response.is_redirect:
@@ -156,7 +179,7 @@ def source_get(
                 if host == BAIKE_HOST:
                     return None
                 raise CollectionError(f"维基百科返回 HTTP {response.status_code}")
-            return read_body(response, timeout), target
+            return read_body(response, timeout), target, retry_after
     if host == BAIKE_HOST:
         return None
     raise CollectionError("来源重定向未完成")
@@ -235,7 +258,7 @@ def fetch_baike(settings: RuntimeSettings, pace: Pace, url: str) -> CollectionRe
     ) as client:
         result = source_get(client, url, BAIKE_HOST, pace, settings.llm_timeout_seconds)
     if result is not None:
-        body, final_url = result
+        body, final_url, _ = result
         html = body.decode("utf-8", errors="replace")
         if not RISK_MARKER.search(html):
             parser = BaikeText()
@@ -254,14 +277,24 @@ def fetch_baike(settings: RuntimeSettings, pace: Pace, url: str) -> CollectionRe
     return CollectionResult(paste_url=url)
 
 
-def wiki_pages(client: httpx.Client, pace: Pace, timeout: int, **params: str) -> list[dict]:
-    query = str(httpx.QueryParams({**WIKI_DEFAULTS, "action": "query", **params}))
+def wiki_result(client: httpx.Client, pace: Pace, timeout: int, **params: str) -> dict:
+    query = str(httpx.QueryParams({**WIKI_DEFAULTS, **params}))
     result = source_get(client, f"{WIKIPEDIA_API}?{query}", WIKI_HOST, pace, timeout)
     if result is None:
         raise CollectionError("维基百科未返回词条")
     payload = json.loads(result[0])
-    if not isinstance(payload, dict) or "error" in payload:
+    if not isinstance(payload, dict):
+        raise CollectionError("维基百科返回的词条格式不正确")
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("code") in {"maxlag", "ratelimited"}:
+        raise WikipediaBackoff(result[2])
+    if error:
         raise CollectionError("维基百科暂时无法查询，请稍后重试")
+    return payload
+
+
+def wiki_pages(client: httpx.Client, pace: Pace, timeout: int, **params: str) -> list[dict]:
+    payload = wiki_result(client, pace, timeout, action="query", **params)
     pages = payload.get("query", {}).get("pages")
     if not isinstance(pages, list) or not pages or not all(isinstance(p, dict) for p in pages):
         raise CollectionError("维基百科返回的词条格式不正确")
@@ -276,18 +309,38 @@ def wiki_link_title(value: object) -> TypeGuard[str]:
     )
 
 
+class DisambiguationList(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.seen_link: list[bool] = []
+        self.titles: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "li":
+            self.seen_link.append(False)
+        if tag != "a" or not self.seen_link or self.seen_link[-1]:
+            return
+        self.seen_link[-1] = True
+        href = dict(attrs).get("href") or ""
+        if not href.startswith("/wiki/"):
+            return
+        title = unquote(href.removeprefix("/wiki/")).replace("_", " ")
+        if ":" not in title and "?" not in title and wiki_link_title(title):
+            self.titles.append(title)
+
+    def handle_endtag(self, tag):
+        if tag == "li" and self.seen_link:
+            self.seen_link.pop()
+
+
 def wiki_choices(
-    page: dict, client: httpx.Client, pace: Pace, timeout: int
+    page: dict, client: httpx.Client, pace: Pace, timeout: int, hint: str | None
 ) -> list[dict[str, str]]:
-    base = str(page.get("title", "")).split("（", 1)[0].split(" (", 1)[0]
-    titles = [
-        link["title"]
-        for link in page.get("links", [])
-        if isinstance(link, dict) and link.get("ns") == 0 and wiki_link_title(link.get("title"))
-    ]
-    # 先保留同名候选，其余候选按原词条顺序展示，始终由用户点选。
-    titles = sorted(dict.fromkeys(titles), key=lambda title: not title.startswith(base))
-    titles = titles[:MAX_CANDIDATES]
+    result = wiki_result(client, pace, timeout, action="parse", page=page["title"], prop="text")
+    parser = DisambiguationList()
+    parser.feed(result["parse"]["text"])
+    parser.close()
+    titles = list(dict.fromkeys(parser.titles))[:20]
     if not titles:
         return []
     pages = wiki_pages(
@@ -299,9 +352,9 @@ def wiki_choices(
         exintro="1",
         explaintext="1",
         exsentences="1",
-        exlimit=str(MAX_CANDIDATES),
+        exlimit=str(len(titles)),
     )
-    return [
+    candidates = [
         {
             "title": p["title"],
             "summary": str(p.get("extract", ""))[:240],
@@ -312,10 +365,21 @@ def wiki_choices(
         and wiki_link_title(p.get("title"))
         and "disambiguation" not in p.get("pageprops", {})
     ]
+    terms = [term.casefold() for term in re.split(r"[\s,，、/；;]+", hint or "") if term]
+    return sorted(
+        candidates,
+        key=lambda item: (
+            -sum(term in (item["title"] + item["summary"]).casefold() for term in terms)
+        ),
+    )[:MAX_CANDIDATES]
 
 
 def collect(
-    settings: RuntimeSettings, pace: Pace, name: str | None, url: str | None
+    settings: RuntimeSettings,
+    pace: Pace,
+    name: str | None,
+    url: str | None,
+    hint: str | None = None,
 ) -> CollectionResult:
     if url:
         target = source_target(url)
@@ -342,15 +406,13 @@ def collect(
             titles=title,
             redirects="1",
             converttitles="1",
-            prop="extracts|pageprops|links",
+            prop="extracts|pageprops",
             explaintext="1",
-            plnamespace="0",
-            pllimit="50",
         )[0]
         if not page.get("missing"):
             props = page.get("pageprops", {})
             if "disambiguation" in props:
-                choices = wiki_choices(page, client, pace, timeout)
+                choices = wiki_choices(page, client, pace, timeout, hint)
                 if not choices:
                     raise CollectionError("未找到可选的维基人物条目，请提交原文")
                 return CollectionResult(candidates=choices)

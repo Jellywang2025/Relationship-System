@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from pydantic import Field
 
-from backend.ingestion_extract import Extraction, date_value, proposal
+from backend.ingestion_extract import Extraction, covers_dates, date_value, proposal
 from backend.record_orgs import add_alias, write_org
 from backend.record_routes import write_group
 from backend.record_store import one, register_short_name
@@ -42,6 +42,12 @@ class ReviewProfile(Input):
 class ReviewTenure(TenureInput):
     remember_alias: bool = False
     new_org: OrgInput | None = None
+    confirm_date_evidence: bool = False
+
+
+class ProfileValues(Input):
+    birth_ym: int | None = None
+    current_status: Status | None = None
 
 
 class ReviewGroup(Input):
@@ -54,6 +60,7 @@ class Commit(Input):
     official_id: Name | None = None
     decision: Literal["merge", "new"] | None = None
     official: ReviewProfile | None = None
+    expected_profile: ProfileValues | None = None
     tenures: Annotated[list[ReviewTenure], Field(max_length=100)] | None = None
     groups: Annotated[list[ReviewGroup], Field(max_length=100)] = Field(default_factory=list)
 
@@ -62,7 +69,7 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
     register_short_name(conn)
     candidates = conn.execute(
         """
-        SELECT o.id, o.name, o.birth_ym, o.birth_precision, r.name AS hometown
+        SELECT o.id, o.name, o.birth_ym, o.birth_precision, o.current_status, r.name AS hometown
         FROM officials o LEFT JOIN org_nodes r ON r.id=o.hometown_region_id
         WHERE o.id=? OR short_name(o.name)=? OR EXISTS (
             SELECT 1 FROM json_each(o.aliases_json) a WHERE short_name(a.value)=?
@@ -147,13 +154,14 @@ def tenure_change(
     start, precision = normalize_month(
         row.start_ym, row.start_precision or row.date_precision, last=1
     )
-    if start is None:
-        return "added", None
+    register_short_name(conn)
     old = conn.execute(
         """
-        SELECT id, end_ym, is_current, is_manually_edited FROM tenures
-        WHERE official_id=? AND record_kind=? AND title=? AND start_ym=? AND start_precision=?
-          AND ((org_node_id IS NOT NULL AND org_node_id=?) OR raw_org_name IS ?)
+        SELECT id, end_ym, is_current, is_manually_edited, org_node_id, source_quote FROM tenures
+        WHERE official_id=? AND record_kind=? AND title=? AND start_ym IS ? AND start_precision=?
+          AND ((org_node_id IS NOT NULL AND org_node_id=?)
+            OR ((org_node_id IS NULL OR ? IS NULL)
+              AND (CASE WHEN raw_org_name IS NOT NULL THEN short_name(raw_org_name) END) IS ?))
         ORDER BY id LIMIT 2
         """,
         (
@@ -163,7 +171,8 @@ def tenure_change(
             start,
             precision,
             row.org_node_id,
-            row.raw_org_name,
+            row.org_node_id,
+            normalize_short_name(row.raw_org_name) if row.raw_org_name else None,
         ),
     ).fetchall()
     if len(old) > 1:
@@ -171,11 +180,19 @@ def tenure_change(
     if not old:
         return "added", None
     previous = old[0]
+    if start is None and row.source_quote != previous["source_quote"]:
+        return "ambiguous", None
     if row.end_ym is not None and previous["end_ym"] is None:
         return ("manual", None) if previous["is_manually_edited"] else ("closed", previous["id"])
     end, _ = normalize_month(row.end_ym, row.end_precision or row.date_precision, last=12)
     if end != previous["end_ym"] or row.is_current != bool(previous["is_current"]):
         return "conflict", None
+    if row.org_node_id and previous["org_node_id"] is None:
+        return (
+            ("manual", None)
+            if previous["is_manually_edited"]
+            else ("canonicalized", previous["id"])
+        )
     return "same", None
 
 
@@ -307,9 +324,23 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
             raise HTTPException(422, "每段履历须引用此条资料中的原文")
         if row.title not in quote or (row.raw_org_name and row.raw_org_name not in quote):
             raise HTTPException(422, "请核对原文摘录中的机构与职务")
+        if not row.confirm_date_evidence and not covers_dates(
+            quote,
+            row.raw_org_name,
+            row.title,
+            row.start_ym,
+            row.end_ym,
+            row.is_current,
+        ):
+            raise HTTPException(422, "请定位该职务对应的日期原文，或展开该段确认核对后的日期")
         resolve_organization(conn, row)
-        identity = (row.record_kind, row.org_node_id or row.raw_org_name, row.title, row.start_ym)
-        if identity in seen and row.start_ym is not None:
+        identity = (
+            row.record_kind,
+            row.org_node_id or row.raw_org_name,
+            row.title,
+            row.start_ym if row.start_ym is not None else quote,
+        )
+        if identity in seen:
             raise HTTPException(422, "同一次审核包含重复的履历段")
         seen.add(identity)
         change, existing = tenure_change(conn, identifier, row)
@@ -317,17 +348,21 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
             raise HTTPException(409, "已有履历存在冲突，请在人物档案中核对后重新提交")
         if change == "same":
             continue
+        if change == "canonicalized":
+            facts.append({"id": existing, "org_node_id": row.org_node_id})
+            continue
         if change == "closed":
-            facts.append(
-                {
-                    "id": existing,
-                    "end_ym": row.end_ym,
-                    "end_precision": row.end_precision or row.date_precision,
-                    "is_current": False,
-                    "source_quote": quote,
-                    "source_doc_id": source["id"],
-                }
-            )
+            update = {
+                "id": existing,
+                "end_ym": row.end_ym,
+                "end_precision": row.end_precision or row.date_precision,
+                "is_current": False,
+                "source_quote": quote,
+                "source_doc_id": source["id"],
+            }
+            if row.org_node_id:
+                update["org_node_id"] = row.org_node_id
+            facts.append(update)
         else:
             tenure_id = new_id()
             indexed_ids[index] = tenure_id
@@ -339,6 +374,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                             "tenure_group_id",
                             "remember_alias",
                             "new_org",
+                            "confirm_date_evidence",
                         }
                     ),
                     "id": tenure_id,
@@ -359,7 +395,13 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         )
     public = profile.model_dump(exclude_none=True)
     if identifier:
-        public.pop("name")
+        baseline = (
+            data.expected_profile.model_dump(exclude_unset=True) if data.expected_profile else {}
+        )
+        existing_profile = official_row(conn, identifier)
+        if any(existing_profile[key] != value for key, value in baseline.items()):
+            raise HTTPException(409, "档案基本资料已变化，请重新核对后保存")
+        public = {key: public[key] for key in baseline if key in public}
     identifier = apply_facts(
         conn,
         official_id=identifier,

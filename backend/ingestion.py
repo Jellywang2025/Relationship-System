@@ -6,13 +6,14 @@ import sqlite3
 from dataclasses import dataclass, field
 from hashlib import sha256
 from threading import Event, Lock, Thread
+from time import time
 
 import httpx
 from fastapi import FastAPI
 
 from backend.db import Database
 from backend.ingestion_extract import extract
-from backend.ingestion_sources import CollectionError, Pace, Source, collect
+from backend.ingestion_sources import CollectionError, Pace, Source, WikipediaBackoff, collect
 from backend.outbound import OutboundURLRejected
 from backend.records_models import new_id, now
 from backend.settings import read_runtime_settings
@@ -72,8 +73,14 @@ def finish(
     display_name: str | None = None,
     candidates: list[dict[str, str]] | None = None,
     paste_url: str | None = None,
+    wiki_delay: float | None = None,
 ) -> None:
     with database.write() as conn:
+        if wiki_delay is not None:
+            conn.execute(
+                "UPDATE ingestion_limits SET wiki_not_before=max(wiki_not_before,?) WHERE id=1",
+                (time() + wiki_delay,),
+            )
         conn.execute(
             """
             UPDATE ingestion_tasks SET status=?, error_message=?, draft_json=?,
@@ -98,9 +105,13 @@ def task_step(database: Database, worker: QueueWorker) -> bool:
     with database.write() as conn:
         task = conn.execute(
             """
-            SELECT id, input_name, input_url, source_doc_id FROM ingestion_tasks
-            WHERE status IN ('queued','fetching','extracting') ORDER BY created_at, rowid LIMIT 1
-            """
+            SELECT id, input_name, input_url, input_hint, source_doc_id FROM ingestion_tasks
+            WHERE status IN ('queued','fetching','extracting') AND (
+                source_doc_id IS NOT NULL OR input_url GLOB 'https://baike.baidu.com[/:]*'
+                OR (SELECT wiki_not_before FROM ingestion_limits WHERE id=1) <= ?
+            ) ORDER BY created_at, rowid LIMIT 1
+            """,
+            (time(),),
         ).fetchone()
         if task is None:
             return False
@@ -121,7 +132,13 @@ def task_step(database: Database, worker: QueueWorker) -> bool:
                 else None
             )
         if source is None:
-            collected = collect(settings, worker.pace, task["input_name"], task["input_url"])
+            collected = collect(
+                settings,
+                worker.pace,
+                task["input_name"],
+                task["input_url"],
+                task["input_hint"],
+            )
             if collected.candidates:
                 finish(
                     database, identifier, "disambiguation_required", candidates=collected.candidates
@@ -161,6 +178,8 @@ def task_step(database: Database, worker: QueueWorker) -> bool:
                 draft=result.draft.model_dump_json(),
                 display_name=result.draft.official.name,
             )
+    except WikipediaBackoff as exc:
+        finish(database, identifier, "failed", error=str(exc), wiki_delay=exc.seconds)
     except (CollectionError, OutboundURLRejected) as exc:
         finish(database, identifier, "failed", error=str(exc))
     except (httpx.HTTPError, TypeError, ValueError, AttributeError, KeyError, OSError):

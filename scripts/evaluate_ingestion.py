@@ -33,6 +33,7 @@ class Score:
     dates: int = 0
     split: int = 0
     unsupported: int = 0
+    evidence_mismatches: int = 0
 
 
 def measure(case: dict, observed: Extraction | None, accepted: Extraction | None) -> Score:
@@ -48,8 +49,10 @@ def measure(case: dict, observed: Extraction | None, accepted: Extraction | None
             and (row.raw_org_name, row.title, row.record_kind)
             == (expected["org"], expected["title"], expected["kind"])
         ]
-        if ungrounded(row, case["source"]) or not keys:
+        if not keys or row.source_quote not in case["source"]:
             score.unsupported += 1
+        elif ungrounded(row, case["source"]):
+            score.evidence_mismatches += 1
         else:
             seen.add(keys[0])
     unmatched = list(accepted.tenures) if accepted else []
@@ -174,6 +177,7 @@ def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mo
             "schema": ratio("schema", len(cases)),
             "dates": ratio("dates", rows * 2),
             "split": ratio("split", rows),
+            "evidence_mismatches": numerator["evidence_mismatches"],
             "unsupported_rows": numerator["unsupported"],
             "groups": {"status": "not-run", "total": employments},
             "ranks": {"status": "not-run", "total": employments},
@@ -185,6 +189,7 @@ def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mo
         and final["dates"]["rate"] >= 0.95
         and final["split"]["rate"] >= 0.95
         and final["unsupported_rows"] == 0
+        and final["evidence_mismatches"] == 0
     )
     return {
         "mode": mode,

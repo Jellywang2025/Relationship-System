@@ -8,6 +8,7 @@ services:
       APP_SECRET_KEY: ${APP_SECRET_KEY:?需要设置主密钥}
       APP_ADMIN_USERNAME: ${APP_ADMIN_USERNAME:-}
       APP_PUBLIC_ORIGIN: ${APP_PUBLIC_ORIGIN:-}
+      APP_INGESTION_INTERVAL_SECONDS: ${APP_INGESTION_INTERVAL_SECONDS:-1.5}
     volumes:
       - store:/data
     healthcheck:

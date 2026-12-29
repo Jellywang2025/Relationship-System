@@ -52,6 +52,17 @@ Precision = Literal["month", "year", "unknown"]
 Status = Literal["active", "retired", "transferred", "investigated", "deceased", "unknown"]
 RegionLevel = Literal["country", "province", "city", "county"]
 SourceType = Literal["wikipedia", "baidu_baike", "manual_paste", "file_upload"]
+RoleType = Literal[
+    "top_leader",
+    "deputy_leader",
+    "committee_member",
+    "secretary",
+    "hub_staff",
+    "dept_head",
+    "staff",
+    "student",
+    "other",
+]
 RelationType = Literal[
     "secretary",
     "superior_subordinate",
@@ -166,17 +177,7 @@ class TenureInput(Input):
     org_node_id: Name | None = None
     title: Name
     rank_level: Rank = 0
-    role_type: Literal[
-        "top_leader",
-        "deputy_leader",
-        "committee_member",
-        "secretary",
-        "hub_staff",
-        "dept_head",
-        "staff",
-        "student",
-        "other",
-    ] = "other"
+    role_type: RoleType = "other"
     explicit_principal_name: Name | None = None
     is_concurrent: bool = False
     is_acting: bool = False

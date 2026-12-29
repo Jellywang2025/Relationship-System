@@ -5,15 +5,17 @@ import {
   dateLabel, dateRange, profileStatuses, recordKinds, taskPath,
   type Detail, type Draft, type Organization, type ReviewRow,
 } from "./ingestionApi";
-import { useLoad, type Items } from "./recordUi";
+import { roles, useLoad, type Items } from "./recordUi";
 import { Feedback } from "./Workspace";
 
 type EditedRow = ReviewRow & {
   key: number; remember_alias?: boolean; newOrg?: string; region?: string; group?: string;
+  confirm_date_evidence?: boolean;
 };
 type Choice = "new" | string;
 const stages: Record<string, string> = {
   added: "新增", closed: "补全结束时间", same: "无变动",
+  canonicalized: "补全标准机构",
   ambiguous: "多条履历匹配", manual: "已有人工修订", conflict: "已有履历冲突",
 };
 const vacantRow: ReviewRow = {
@@ -67,9 +69,11 @@ function EditRow({ row, organizations, edit, remove, canGroup }: {
   row: EditedRow; organizations: Organization[]; edit: (change: Partial<EditedRow>) => void;
   remove: () => void; canGroup: boolean;
 }) {
-  return <details className="ingest-row-edit" open={!row.title || !row.source_quote}>
+  const [editOpen, setEditOpen] = useState(!row.title || !row.source_quote);
+  return <details className="ingest-row-edit" open={editOpen}
+    onToggle={(event) => setEditOpen(event.currentTarget.open)}>
     <summary>编辑 {row.title || "新增履历"}</summary>
-    <div className="ingest-fields">
+    {editOpen && <><div className="ingest-fields">
       <label>记录类别<select value={row.record_kind} onChange={(event) => {
         const record_kind = event.target.value as ReviewRow["record_kind"];
         edit({ record_kind, role_type: record_kind === "employment" ? "other" : "student" });
@@ -91,6 +95,10 @@ function EditRow({ row, organizations, edit, remove, canGroup }: {
         onChange={(event) => edit({ is_acting: event.target.checked })} />代理或挂职</label>
       <label>明确服务对象<input value={row.explicit_principal_name ?? ""} maxLength={256}
         onChange={(event) => edit({ explicit_principal_name: event.target.value || null })} /></label>
+      {row.record_kind === "employment" && <label>任职角色<select value={row.role_type}
+        onChange={(event) => edit({ role_type: event.target.value })}>
+        {Object.entries(roles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>}
       <label>人工级别<input type="number" min={0} max={11} value={row.rank_level}
         onChange={(event) => edit({ rank_level: Number(event.target.value) })} /></label>
       {canGroup && <label>手动任期组<select value={row.group ?? ""} onChange={(event) => edit({
@@ -102,7 +110,11 @@ function EditRow({ row, organizations, edit, remove, canGroup }: {
     </div>
     <label>原文摘录<textarea required value={row.source_quote} rows={2} maxLength={1800}
       onChange={(event) => edit({ source_quote: event.target.value })} /></label>
+    <label className="ingest-check"><input type="checkbox" checked={row.confirm_date_evidence ?? false}
+      onChange={(event) => edit({ confirm_date_evidence: event.target.checked })} />
+      已人工核对这段履历的日期与出处</label>
     <button className="button subtle" type="button" onClick={remove}>从本次审核移除</button>
+    </>}
   </details>;
 }
 
@@ -116,6 +128,7 @@ export function IngestionReview({ task, busy, next, submit }: {
   const [rows, setRows] = useState<EditedRow[]>((draft?.tenures ?? []).map((row, key) => ({ ...row, key })));
   const nextKey = useRef(rows.length);
   const [decision, decide] = useState<{ name: string; choice: Choice }>();
+  const [profileConfirmed, confirmProfile] = useState<Partial<Record<"birth_ym" | "current_status", boolean>>>({});
   const [diff, setDiff] = useState<ReviewRow[]>([]);
   const [diffError, setDiffError] = useState("");
   const [groupRanks, setGroupRanks] = useState<Record<string, number | null>>({});
@@ -132,6 +145,9 @@ export function IngestionReview({ task, busy, next, submit }: {
   const choice = decision?.name === official.name ? decision.choice :
     draft && official.name === draft.official.name && !matches.length ? "new" : undefined;
   const target = choice && choice !== "new" ? choice : undefined;
+  const existingProfile = matches.find((person) => person.id === target);
+  const profileChanges = (["birth_ym", "current_status"] as const).filter((key) =>
+    existingProfile && official[key] !== null && official[key] !== existingProfile[key]);
 
   useEffect(() => {
     if (!target) return;
@@ -170,12 +186,15 @@ export function IngestionReview({ task, busy, next, submit }: {
       role_type: row.explicit_principal_name && row.record_kind === "employment" ? "secretary" : row.role_type,
       rank_level: row.rank_level, explicit_principal_name: row.explicit_principal_name,
       source_quote: row.source_quote, org_node_id: row.org_node_id, remember_alias: row.remember_alias ?? false,
+      confirm_date_evidence: row.confirm_date_evidence ?? false,
       new_org: row.newOrg === undefined ? null : {
         name: row.newOrg, node_type: "org", parent_id: row.region, region_id: row.region,
       },
     }));
     submit("commit", {
       decision: target ? "merge" : "new", official_id: target, official, tenures,
+      expected_profile: existingProfile ? Object.fromEntries(profileChanges.filter((key) => profileConfirmed[key])
+        .map((key) => [key, existingProfile[key]])) : undefined,
       groups: groups.map((group) => ({
         rows: rows.flatMap((row, index) => row.group === group ? [index] : []),
         rank_override: groupRanks[group] ?? null,
@@ -188,7 +207,7 @@ export function IngestionReview({ task, busy, next, submit }: {
         <div className="ingest-match-options">
           {matches.map((person) => <label key={person.id} className="ingest-match">
             <input type="radio" name="person" required value={person.id} checked={choice === person.id}
-              onChange={() => decide({ name: official.name, choice: person.id })} />
+              onChange={() => { decide({ name: official.name, choice: person.id }); confirmProfile({}); }} />
             <span><strong>合并至 {person.name}</strong>
               <small>{dateLabel(person.birth_ym)} · {person.hometown ?? "籍贯未记录"}</small>
               {person.recent_tenures.map((row, index) => <small key={index}>
@@ -217,6 +236,17 @@ export function IngestionReview({ task, busy, next, submit }: {
           </select></label>
         </div>
       </details>
+      {profileChanges.length > 0 && existingProfile && <section className="ingest-warning">
+        <h3><AlertTriangle size={17} aria-hidden="true" /> 档案资料存在差异</h3>
+        {profileChanges.map((key) => <label className="ingest-check" key={key}>
+          <input type="checkbox" checked={profileConfirmed[key] ?? false} onChange={(event) =>
+            confirmProfile({ ...profileConfirmed, [key]: event.target.checked })} />
+          {key === "birth_ym" ?
+            "更新出生年月 " + dateLabel(existingProfile.birth_ym) + " → " + dateLabel(official.birth_ym) :
+            "更新人物状态 " + (profileStatuses[existingProfile.current_status ?? ""] ?? "未确认") +
+              " → " + (profileStatuses[official.current_status ?? ""] ?? "未确认")}
+        </label>)}
+      </section>}
       {(draft?.status_candidate || draft?.birth_warning) && <div className="ingest-warning">
         {draft.status_candidate && <p>人物状态缺少明确原文依据，请核对后填写。</p>}
         {draft.birth_warning && <p>出生年月需要核对原文。</p>}

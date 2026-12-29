@@ -136,12 +136,30 @@ def test_interrupted_worker_resumes_same_task_on_restart(instance, offline):
 
 def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instance, offline):
     title = "沈汐如（档案工作者）"
+    other_title = "沈汐如（教育工作者）"
 
     def handler(request):
         if request.url.host == "model.example.test":
             return reply(fixture_draft())
+        if request.url.params.get("action") == "parse":
+            assert request.url.params["page"] == "沈汐如"
+            return httpx.Response(
+                200,
+                json={
+                    "parse": {
+                        "text": f'<ul><li><a href="/wiki/{other_title}">教育</a></li>'
+                        '<li><a class="new" href="/w/index.php">未建词条</a>'
+                        '<a href="/wiki/附带地区">附带地区</a></li>'
+                        f'<li><a href="/wiki/{title}">档案</a></li></ul>'
+                    }
+                },
+            )
         if request.url.params.get("exintro"):
-            pages = [{"title": title, "extract": "兰岫市档案工作者。"}]
+            assert request.url.params["titles"] == f"{other_title}|{title}"
+            pages = [
+                {"title": other_title, "extract": "沄禾市教育工作者。"},
+                {"title": title, "extract": "兰岫市档案工作者。"},
+            ]
         elif request.url.params["titles"] == title:
             pages = [{"title": title, "extract": RAW, "pageprops": {"wikibase_item": "Q4103162"}}]
         else:
@@ -163,7 +181,8 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
         choice = details(client, task)
         assert choice["status"] == "disambiguation_required"
         assert choice["disambiguation_candidates"][0]["summary"] == "兰岫市档案工作者。"
-        assert len(seen) == 2
+        assert len(choice["disambiguation_candidates"]) == 2
+        assert len(seen) == 3
         path = TASKS + "/" + task["id"] + "/select"
         assert (
             client.post(
@@ -364,3 +383,223 @@ def test_upload_keeps_raw_markdown_and_local_source_note(instance, offline):
         assert saved["source_type"] == "file_upload"
         assert saved["source_note"] == "私有出处备注"
     assert len(seen) == 1
+
+
+def test_corrects_date_evidence_for_each_separate_promotion(instance, offline):
+    raw = "沈汐如。2012年5月至2015年3月任云笙市财政局副局长，2015年4月至2019年6月升任云笙市财政局局长。"
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return reply(
+            {
+                "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_text": "2012年5月" if len(calls) == 1 else "2015年4月",
+                        "end_text": "2015年3月" if len(calls) == 1 else "2019年6月",
+                    }
+                ],
+            }
+        )
+
+    offline(handler)
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        ready = details(client, task)
+        assert ready["draft"]["tenures"][0]["start_ym"] == 201504
+        assert len(calls) == 2
+        denied = client.post(
+            TASKS + "/" + task["id"] + "/commit",
+            json={
+                "revision": ready["revision"],
+                "decision": "new",
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_ym": 201205,
+                        "end_ym": 201503,
+                    }
+                ],
+            },
+        )
+        assert denied.status_code == 422
+
+
+def test_merge_canonicalizes_older_unbound_fact_without_duplicating_it(instance, offline):
+    offline(lambda _: reply(fixture_draft()))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        target = post(client, "/api/officials", {"name": "沈汐如"})
+        path = "/api/officials/" + target["id"]
+        # 先从采集入库，形成早期未绑定标准机构的客观任职。
+        first = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        initial = details(client, first)
+        post(
+            client,
+            TASKS + "/" + first["id"] + "/commit",
+            {
+                "revision": initial["revision"],
+                "official_id": target["id"],
+                "decision": "merge",
+            },
+        )
+        org = post(client, "/api/orgs", {"name": "兰岫市委办公室", "node_type": "org"})
+        duplicate = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        ready = details(client, duplicate)
+        row = {
+            "title": "联络科科长",
+            "raw_org_name": "兰岫市委办",
+            "start_ym": 2014,
+            "end_ym": 2016,
+            "org_node_id": org["id"],
+            "remember_alias": True,
+            "source_quote": ready["draft"]["tenures"][0]["source_quote"],
+        }
+        post(
+            client,
+            TASKS + "/" + duplicate["id"] + "/commit",
+            {
+                "revision": ready["revision"],
+                "official_id": target["id"],
+                "decision": "merge",
+                "tenures": [row],
+            },
+        )
+        saved = client.get(path).json()["tenures"]
+        assert len(saved) == 2
+        assert [item["org_node_id"] for item in saved if item["title"] == "联络科科长"] == [
+            org["id"]
+        ]
+
+
+def test_undated_reimport_preserves_confirmed_profile_and_one_fact(instance, offline):
+    raw = "沈汐如，1972年2月生。现任兰岫市委办档案员。"
+    offline(
+        lambda _: reply(
+            {
+                "official": {
+                    "name": "沈汐如",
+                    "name_quote": "沈汐如",
+                    "birth_text": "1972年2月",
+                    "birth_quote": "1972年2月生",
+                    "status": "active",
+                    "status_quote": "现任兰岫市委办档案员",
+                },
+                "tenures": [
+                    {
+                        "raw_org_name": "兰岫市委办",
+                        "title": "档案员",
+                        "source_quote": "现任兰岫市委办档案员",
+                    }
+                ],
+            }
+        )
+    )
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        target = post(
+            client,
+            "/api/officials",
+            {
+                "name": "沈汐如",
+                "birth_ym": 197103,
+                "current_status": "retired",
+            },
+        )
+        for _ in range(2):
+            task = post(client, TASKS, {"input_raw_text": raw})
+            assert process_next(client.app)
+            ready = details(client, task)
+            post(
+                client,
+                TASKS + "/" + task["id"] + "/commit",
+                {
+                    "revision": ready["revision"],
+                    "official_id": target["id"],
+                    "decision": "merge",
+                },
+            )
+        profile = client.get("/api/officials/" + target["id"]).json()
+        assert len(profile["tenures"]) == 1
+        assert profile["birth_ym"] == 197103
+        assert profile["current_status"] == "retired"
+        update = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        ready = details(client, update)
+        path = TASKS + "/" + update["id"] + "/commit"
+        body = {"revision": ready["revision"], "official_id": target["id"], "decision": "merge"}
+        assert (
+            client.post(
+                path,
+                json={
+                    **body,
+                    "expected_profile": {"current_status": "unknown"},
+                },
+            ).status_code
+            == 409
+        )
+        post(client, path, {**body, "expected_profile": {"current_status": "retired"}})
+        profile = client.get("/api/officials/" + target["id"]).json()
+        assert profile["current_status"] == "active"
+        assert profile["birth_ym"] == 197103
+        assert len(profile["tenures"]) == 1
+
+
+def test_review_preserves_a_standard_tenure_role(instance, offline):
+    draft = fixture_draft()
+    draft["tenures"][1]["role_type"] = "deputy_leader"
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        ready = details(client, task)
+        assert ready["draft"]["tenures"][1]["role_type"] == "deputy_leader"
+        result = post(
+            client,
+            TASKS + "/" + task["id"] + "/commit",
+            {
+                "revision": ready["revision"],
+                "decision": "new",
+            },
+        )
+        profile = client.get("/api/officials/" + result["official_id"]).json()
+        assert profile["tenures"][0]["role_type"] == "deputy_leader"
+
+
+def test_wikipedia_rate_limit_pauses_only_wiki_work_after_restart(instance, offline):
+    def handler(request):
+        if request.url.host == "zh.wikipedia.org":
+            return httpx.Response(429, headers={"Retry-After": "120"})
+        return reply(fixture_draft())
+
+    seen = offline(handler)
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        first = post(client, TASKS, {"input_name": "沈汐如"})
+        second = post(client, TASKS, {"input_name": "云清晞"})
+        paste = post(client, TASKS, {"input_raw_text": RAW})
+        assert process_next(client.app)
+        assert details(client, first)["status"] == "failed"
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        assert process_next(client.app)
+        assert not process_next(client.app)
+        assert details(client, second)["status"] == "queued"
+        assert details(client, paste)["status"] == "pending_review"
+    assert [request.url.host for request in seen] == ["zh.wikipedia.org", "model.example.test"]
