@@ -1,3 +1,5 @@
+import type { Education } from "./recordUi";
+
 export const ingestion = "/api/ingestion";
 export const taskPath = (id: string) => ingestion + "/tasks/" + id;
 export const statuses = {
@@ -24,7 +26,7 @@ export type Task = {
   error_message: string | null;
   paste_url: string | null;
 };
-export type Organization = { id: string; name: string; node_type: string };
+export type Organization = { id: string; name: string; node_type: string; parent_id?: string | null };
 export type Row = {
   record_kind: "employment" | "education" | "training";
   raw_org_name: string | null;
@@ -52,13 +54,24 @@ export type ReviewRow = Row & {
   group_preview?: { rows: number[]; max_rank_level: number };
   existing_rank_level?: number | null;
 };
-export type Profile = { name: string; birth_ym: number | null; current_status: string | null };
+export type Profile = {
+  name: string; birth_ym: number | null; current_status: string | null;
+  gender: string | null; ethnicity: string | null; hometown_region_id: string | null;
+  education: Education[];
+};
+export type ProfileEvidence = {
+  gender_quote?: string | null; ethnicity_quote?: string | null;
+  hometown_text?: string | null; hometown_quote?: string | null;
+  education_quotes: (string | null)[];
+};
 export type Source = {
   raw_text: string; source_url: string | null; source_type: string; source_note: string | null;
   external_id: string | null; fetched_at: string; content_sha256: string | null;
 };
 export type Draft = {
   official: Profile;
+  profile_evidence: ProfileEvidence;
+  hometown_choices: Pick<Organization, "id" | "name">[];
   status_candidate: string | null;
   birth_warning: boolean;
   tenures: ReviewRow[];

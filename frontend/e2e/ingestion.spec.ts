@@ -109,3 +109,56 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
   const notes = await page.request.get("/api/officials/" + profile + "/notes");
   expect((await notes.json()).items[0].content_md).toBe("待核实两项地方志来源。");
 });
+
+test("在手机核对原文画像并选定籍贯后入库", async ({ page }) => {
+  test.skip(Boolean(process.env.APP_E2E_BASE_URL), "需使用自带合成模型响应的隔离测试服务");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/ingestion");
+  await page.getByLabel("管理员账号").fill(process.env.APP_E2E_USERNAME ?? "");
+  await page.getByLabel("密码", { exact: true }).fill(process.env.APP_E2E_PASSWORD ?? "");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "采集方式" })).toBeVisible();
+  const settings = await page.request.patch("/api/settings", {
+    data: { llm_base_url: "https://model.example.test/v1", llm_model: "offline-browser" },
+  });
+  expect(settings.ok()).toBeTruthy();
+  const region = await page.request.post("/api/orgs", {
+    data: { name: "合成桐屿县", node_type: "region", region_level: "county" },
+  });
+  expect(region.ok()).toBeTruthy();
+  const home = (await region.json()).id as string;
+  await page.getByRole("button", { name: "直接粘贴文本 / 上传文件" }).click();
+  await page.getByLabel("公开履历原文").fill("许汀遥，女，侗族，合成桐屿县人。" +
+    "毕业于合成听澜大学档案学专业，获本科学历。2018年1月至2021年6月任合成晴岫市档案馆副馆长。");
+  await page.getByRole("button", { name: "加入采集队列" }).click();
+  await page.getByText("许汀遥 · 编辑资料 · 籍贯待选择", { exact: true }).click({ timeout: 12000 });
+  await expect(page.getByLabel("性别", { exact: true })).toHaveValue("女");
+  await expect(page.getByLabel("民族", { exact: true })).toHaveValue("侗族");
+  await expect(page.getByLabel("原文籍贯", { exact: true })).toHaveValue("合成桐屿县");
+  const hometown = page.getByRole("combobox", { name: "标准籍贯", exact: true });
+  await expect(hometown).toHaveValue("");
+  await hometown.selectOption(home);
+  await page.getByText("教育经历 · 1 项", { exact: true }).click();
+  await expect(page.getByLabel("院校", { exact: true })).toHaveValue("合成听澜大学");
+  await expect(page.getByLabel("专业", { exact: true })).toHaveValue("档案学");
+  await expect(page.getByLabel("学历", { exact: true })).toHaveValue("本科");
+  await expect(page.getByRole("textbox", { name: "教育原文", exact: true }))
+    .toHaveValue("毕业于合成听澜大学档案学专业，获本科学历");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const out = process.env.APP_E2E_SCREENSHOT_DIR;
+  if (out) {
+    await mkdir(out, { recursive: true });
+    await page.screenshot({ path: join(out, "04-public-portrait-mobile.png"), fullPage: true, animations: "disabled" });
+  }
+  await page.getByRole("button", { name: /确认入库/ }).click();
+  await expect(page.getByRole("button", { name: "许汀遥 · 已入库" })).toBeVisible();
+  const response = await page.request.get("/api/officials");
+  expect(response.ok()).toBeTruthy();
+  const person = (await response.json()).items.find((item: { name: string }) => item.name === "许汀遥");
+  const profile = await page.request.get("/api/officials/" + person.id);
+  expect(await profile.json()).toMatchObject({
+    gender: "女", ethnicity: "侗族", hometown_region_id: home,
+    education: [{ school: "合成听澜大学", major: "档案学", degree: "本科" }],
+    tenures: [{ title: "副馆长" }],
+  });
+});

@@ -86,6 +86,38 @@ SECOND_RESPONSE = {
         }
     ],
 }
+PORTRAIT_STUDY = "毕业于合成听澜大学档案学专业，获本科学历"
+PORTRAIT_JOB = "2018年1月至2021年6月任合成晴岫市档案馆副馆长"
+PORTRAIT_TEXT = f"许汀遥，女，侗族，合成桐屿县人。{PORTRAIT_STUDY}。{PORTRAIT_JOB}。"
+PORTRAIT_RESPONSE = {
+    "official": {
+        "name": "许汀遥",
+        "name_quote": "许汀遥",
+        "gender": "女",
+        "gender_quote": "女",
+        "ethnicity": "侗族",
+        "ethnicity_quote": "侗族",
+        "hometown_text": "合成桐屿县",
+        "hometown_quote": "合成桐屿县人",
+        "education": [
+            {
+                "school": "合成听澜大学",
+                "major": "档案学",
+                "degree": "本科",
+                "source_quote": PORTRAIT_STUDY,
+            }
+        ],
+    },
+    "tenures": [
+        {
+            "raw_org_name": "合成晴岫市档案馆",
+            "title": "副馆长",
+            "start_text": "2018年1月",
+            "end_text": "2021年6月",
+            "source_quote": PORTRAIT_JOB,
+        }
+    ],
+}
 
 
 def offline_send(_transport, request: httpx.Request) -> httpx.Response:
@@ -98,6 +130,8 @@ def offline_send(_transport, request: httpx.Request) -> httpx.Response:
         draft = EXPLORATION_RESPONSE
     elif raw == SECOND_TEXT:
         draft = SECOND_RESPONSE
+    elif raw == PORTRAIT_TEXT:
+        draft = PORTRAIT_RESPONSE
     elif raw == "陆绮湉。":
         draft = {"official": {"name": "陆绮湉", "name_quote": "陆绮湉"}, "tenures": []}
     else:

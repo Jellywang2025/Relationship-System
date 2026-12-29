@@ -1,0 +1,246 @@
+import json
+import sqlite3
+from hashlib import sha256
+
+import pytest
+
+from backend.ingestion import process_next
+from tests.unit.test_ingestion import TASKS, details, post, reply, setup_model
+from tests.unit.test_ingestion import offline as offline
+
+NAME = "余澄霁"
+HOME = "合成澜川"
+EDUCATION = {"school": "合成晨星大学", "major": "公共管理", "degree": "硕士"}
+GENDER_QUOTE = "性别：女"
+ETHNICITY_QUOTE = "民族：满族"
+HOME_QUOTE = "籍贯：" + HOME
+EDUCATION_QUOTE = "毕业于合成晨星大学公共管理专业，获硕士学历"
+JOB = "2017年2月至2020年3月任合成星湾市档案局副局长"
+RAW = f"{NAME}，{GENDER_QUOTE}，{ETHNICITY_QUOTE}，{HOME_QUOTE}。{EDUCATION_QUOTE}。{JOB}。"
+EVIDENCE = {
+    "gender_quote": GENDER_QUOTE,
+    "ethnicity_quote": ETHNICITY_QUOTE,
+    "hometown_text": HOME,
+    "hometown_quote": HOME_QUOTE,
+    "education_quotes": [EDUCATION_QUOTE],
+}
+
+
+def draft_with_portrait():
+    return {
+        "official": {
+            "name": NAME,
+            "name_quote": NAME,
+            "gender": "女",
+            "gender_quote": GENDER_QUOTE,
+            "ethnicity": "满族",
+            "ethnicity_quote": ETHNICITY_QUOTE,
+            "hometown_text": HOME,
+            "hometown_quote": HOME_QUOTE,
+            "education": [{**EDUCATION, "source_quote": EDUCATION_QUOTE}],
+        },
+        "tenures": [
+            {
+                "raw_org_name": "合成星湾市档案局",
+                "title": "副局长",
+                "start_text": "2017年2月",
+                "end_text": "2020年3月",
+                "source_quote": JOB,
+            }
+        ],
+    }
+
+
+def queue(client, raw=RAW):
+    task = post(client, TASKS, {"input_raw_text": raw})
+    assert process_next(client.app)
+    return details(client, task)
+
+
+def commit_url(task):
+    return f"{TASKS}/{task['id']}/commit"
+
+
+def region(client, name):
+    return post(
+        client, "/api/orgs", {"name": name, "node_type": "region", "region_level": "county"}
+    )["id"]
+
+
+def test_extracted_public_portrait_is_reviewable_and_reaches_new_archive(instance, offline):
+    seen = offline(lambda _: reply(draft_with_portrait()))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        home = region(client, HOME + "县")
+        same_name = region(client, HOME + "区")
+        other = region(client, "合成松谷县")
+        office = post(client, "/api/orgs", {"name": HOME, "node_type": "org"})["id"]
+        task = queue(client)
+        assert task["status"] == "pending_review", task
+        assert len(seen) == 1
+        assert json.loads(seen[0].read())["messages"][1] == {"role": "user", "content": RAW}
+        assert home not in seen[0].content.decode()
+        draft = task["draft"]
+        profile = draft["official"]
+        assert profile["gender"] == "女"
+        assert profile["ethnicity"] == "满族"
+        assert profile["hometown_region_id"] is None
+        assert {k: profile["education"][0][k] for k in EDUCATION} == EDUCATION
+        assert draft["profile_evidence"] == EVIDENCE
+        assert {node["id"] for node in draft["hometown_choices"]} == {home, same_name}
+        body = {"revision": task["revision"], "decision": "new", "official": profile}
+        for invalid, status in ((other, 422), ("missing-region", 404), (office, 404)):
+            profile["hometown_region_id"] = invalid
+            assert client.post(commit_url(task), json=body).status_code == status
+            assert details(client, task)["status"] == "pending_review"
+            assert client.get("/api/officials").json()["items"] == []
+        profile["hometown_region_id"] = home
+        receipt = post(client, commit_url(task), body)
+        assert post(client, commit_url(task), body) == receipt
+        assert (
+            client.post(
+                commit_url(task), json={**body, "official": {**profile, "gender": "男"}}
+            ).status_code
+            == 409
+        )
+        archive = client.get("/api/officials/" + receipt["official_id"]).json()
+        assert archive["gender"] == "女"
+        assert archive["ethnicity"] == "满族"
+        assert archive["hometown_region_id"] == home
+        assert {k: archive["education"][0][k] for k in EDUCATION} == EDUCATION
+        assert [row["title"] for row in archive["tenures"]] == ["副局长"]
+
+
+def test_manual_portrait_merge_requires_original_values_and_retains_existing_data(
+    instance, offline
+):
+    draft = draft_with_portrait()
+    draft["official"] = {"name": NAME, "name_quote": NAME}
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        existing = post(
+            client,
+            "/api/officials",
+            {
+                "name": NAME,
+                "gender": "男",
+                "ethnicity": "汉族",
+                "education": [{"school": "合成远帆大学"}],
+                "tags": ["保留标签"],
+            },
+        )
+        path = "/api/officials/" + existing["id"]
+        home = region(client, HOME + "县")
+        old_home = region(client, "合成松谷县")
+        assert client.patch(path, json={"hometown_region_id": old_home}).is_success
+        original = client.get(path).json()
+        task = queue(client)
+        base = {"revision": task["revision"], "official_id": existing["id"], "decision": "merge"}
+        legacy_body = {
+            **base,
+            "official": {"name": NAME, "birth_ym": None, "current_status": None},
+        }
+        receipt = post(client, commit_url(task), legacy_body)
+        legacy_signature = sha256(
+            json.dumps(legacy_body, ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
+        with sqlite3.connect(instance.path) as conn:
+            conn.execute(
+                "UPDATE ingestion_tasks SET commit_signature=? WHERE id=?",
+                (legacy_signature, task["id"]),
+            )
+        assert post(client, commit_url(task), legacy_body) == receipt
+        profile_fields = ("gender", "ethnicity", "hometown_region_id", "education", "tags")
+        archive = client.get(path).json()
+        assert {k: archive[k] for k in profile_fields} == {k: original[k] for k in profile_fields}
+
+        task = queue(client)
+        match = task["draft"]["matches"][0]
+        assert {k: match[k] for k in profile_fields[:-1]} == {
+            k: original[k] for k in profile_fields[:-1]
+        }
+        assert "tags" not in match
+        body = {
+            **base,
+            "revision": task["revision"],
+            "official": {
+                "name": NAME,
+                "gender": "女",
+                "ethnicity": "满族",
+                "hometown_region_id": home,
+                "education": [EDUCATION],
+            },
+            "profile_evidence": EVIDENCE,
+            "expected_profile": {k: original[k] for k in profile_fields[:-1]},
+        }
+        assert client.patch(path, json={"gender": None}).is_success
+        assert client.post(commit_url(task), json=body).status_code == 409
+        conflicting = client.get(path).json()
+        assert conflicting["gender"] is None
+        assert conflicting["education"] == original["education"]
+        body["expected_profile"]["gender"] = None
+        receipt = post(client, commit_url(task), body)
+        assert receipt["official_id"] == existing["id"]
+        archive = client.get(path).json()
+        assert archive["gender"] == "女"
+        assert archive["ethnicity"] == "满族"
+        assert archive["hometown_region_id"] == home
+        assert archive["education"][0] == original["education"][0]
+        assert {k: archive["education"][1][k] for k in EDUCATION} == EDUCATION
+        assert archive["tags"] == ["保留标签"]
+
+
+def test_manual_portrait_rejects_a_grade_guessed_from_training(instance, offline):
+    draft = draft_with_portrait()
+    draft["official"] = {"name": NAME, "name_quote": NAME}
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        training = "在合成晨星大学参加公共管理培训"
+        task = queue(client, RAW + training + "。")
+        body = {
+            "revision": task["revision"],
+            "decision": "new",
+            "official": {"name": NAME, "education": [EDUCATION]},
+            "profile_evidence": {"education_quotes": [training]},
+        }
+        assert client.post(commit_url(task), json=body).status_code == 422
+        assert client.get("/api/officials").json()["items"] == []
+        body["profile_evidence"]["education_quotes"] = [EDUCATION_QUOTE]
+        assert post(client, commit_url(task), body)["status"] == "committed"
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    ["birthplace", "training", "hometown_id", "gender", "degree", "degree_in_progress"],
+)
+def test_unsupported_model_portrait_does_not_reach_review_as_facts(instance, offline, unsupported):
+    draft = draft_with_portrait()
+    raw = RAW
+    profile = draft["official"]
+    if unsupported == "birthplace":
+        raw = raw.replace(HOME_QUOTE, "出生于" + HOME)
+        profile["hometown_quote"] = "出生于" + HOME
+    elif unsupported == "training":
+        quote = "在合成晨星大学参加公共管理培训"
+        raw = raw.replace(EDUCATION_QUOTE, quote)
+        profile["education"][0].update(source_quote=quote, degree=None)
+    elif unsupported == "hometown_id":
+        profile["hometown_region_id"] = "untrusted"
+    elif unsupported == "gender":
+        profile.update(gender="男", gender_quote="男")
+    elif unsupported == "degree_in_progress":
+        quote = "就读于合成晨星大学公共管理专业，正在攻读硕士学位"
+        raw = raw.replace(EDUCATION_QUOTE, quote)
+        profile["education"][0]["source_quote"] = quote
+    else:
+        profile["education"][0]["degree"] = "博士"
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        assert queue(client, raw)["status"] == "failed"

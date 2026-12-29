@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { explain, requestJson } from "./api";
 import {
   dateLabel, dateRange, profileStatuses, recordKinds, taskPath,
-  type Detail, type Draft, type Organization, type Profile, type ReviewRow,
+  type Detail, type Draft, type Organization, type Profile, type ProfileEvidence, type ReviewRow,
 } from "./ingestionApi";
-import { ranks, roles, useLoad, type Items } from "./recordUi";
+import { ranks, roles, useLoad, type Education, type Items } from "./recordUi";
 import { Feedback } from "./Workspace";
 
 type EditedRow = ReviewRow & {
@@ -16,6 +16,13 @@ type EditedRow = ReviewRow & {
   rankEdited?: boolean;
 };
 type Choice = "new" | string;
+type ProfileValues = Omit<Profile, "name">;
+const profileLabels = {
+  birth_ym: "出生年月", current_status: "人物状态", gender: "性别", ethnicity: "民族",
+  hometown_region_id: "籍贯", education: "教育经历",
+} satisfies Record<keyof ProfileValues, string>;
+const profileKeys = Object.keys(profileLabels) as (keyof ProfileValues)[];
+const emptyEducation: Education = { school: "", major: null, start_year: null, end_year: null, degree: null };
 const stages: Record<string, string> = {
   added: "新增", closed: "补全结束时间", same: "无变动",
   canonicalized: "补全标准机构",
@@ -61,6 +68,84 @@ function DateEdit({ title, value, change, disabled }: {
       const digits = event.target.value;
       if (/^\d{0,6}$/.test(digits)) change(digits === "" ? null : Number(digits));
     }} /></label>;
+}
+
+function educationLabel(row: Education) {
+  return [row.school, row.major, row.degree, row.start_year, row.end_year].filter(Boolean).join(" · ");
+}
+
+function regionLabel(org: Pick<Organization, "name" | "parent_id">, orgs: Map<string, Organization>): string {
+  const parent = org.parent_id ? orgs.get(org.parent_id) : undefined;
+  return parent ? regionLabel(parent, orgs) + " / " + org.name : org.name;
+}
+
+function PortraitEdit({ profile, evidence, regions, suggested, edit }: {
+  profile: Profile; evidence: ProfileEvidence; regions: Map<string, Organization>;
+  suggested: Draft["hometown_choices"];
+  edit: (profile: Partial<ProfileValues>, evidence?: Partial<ProfileEvidence>) => void;
+}) {
+  const changeEducation = (index: number, row: Education, quote: string | null) => edit({
+    education: profile.education.map((item, i) => i === index ? row : item),
+  }, { education_quotes: profile.education.map((_, i) => i === index ? quote : evidence.education_quotes[i] ?? null) });
+  return <>
+    <div className="ingest-fields">
+      <label>性别<input value={profile.gender ?? ""} maxLength={256}
+        onChange={(event) => edit({ gender: event.target.value || null })} /></label>
+      <label>性别原文<input value={evidence.gender_quote ?? ""} maxLength={1800}
+        onChange={(event) => edit({ gender: profile.gender }, { gender_quote: event.target.value || null })} /></label>
+      <label>民族<input value={profile.ethnicity ?? ""} maxLength={256}
+        onChange={(event) => edit({ ethnicity: event.target.value || null })} /></label>
+      <label>民族原文<input value={evidence.ethnicity_quote ?? ""} maxLength={1800}
+        onChange={(event) => edit({ ethnicity: profile.ethnicity }, { ethnicity_quote: event.target.value || null })} /></label>
+      <label>原文籍贯<input value={evidence.hometown_text ?? ""} maxLength={256}
+        onChange={(event) => edit({ hometown_region_id: null }, { hometown_text: event.target.value || null })} /></label>
+      <label>籍贯原文<input value={evidence.hometown_quote ?? ""} maxLength={1800}
+        onChange={(event) => edit({ hometown_region_id: profile.hometown_region_id },
+          { hometown_quote: event.target.value || null })} /></label>
+      <label>标准籍贯<select value={profile.hometown_region_id ?? ""}
+        onChange={(event) => edit({ hometown_region_id: event.target.value || null })}>
+        <option value="">暂不记录</option>
+        {suggested.length > 0 && <optgroup label="与原文相符的区划">
+          {suggested.map((org) => <option key={org.id} value={org.id}>
+            {regionLabel(regions.get(org.id) ?? org, regions)}
+          </option>)}
+        </optgroup>}
+        {[...regions.values()].filter((org) => !suggested.some((item) => item.id === org.id))
+          .map((org) => <option key={org.id} value={org.id}>{regionLabel(org, regions)}</option>)}
+      </select></label>
+    </div>
+    <details className="ingest-row-edit">
+      <summary>教育经历{profile.education.length > 0 ? " · " + profile.education.length + " 项" : ""}</summary>
+      {profile.education.map((row, index) => {
+        const quote = evidence.education_quotes[index] ?? null;
+        return <div className="ingest-row-edit" key={index}>
+          <div className="ingest-fields">
+            <label>院校<input value={row.school} maxLength={256}
+              onChange={(event) => changeEducation(index, { ...row, school: event.target.value }, quote)} /></label>
+            {([["major", "专业"], ["degree", "学历"]] as const).map(([field, label]) => <label key={field}>
+              {label}<input value={row[field] ?? ""} maxLength={256}
+                onChange={(event) => changeEducation(index, { ...row, [field]: event.target.value || null }, quote)} />
+            </label>)}
+            {([["start_year", "入学年份"], ["end_year", "毕业年份"]] as const).map(([field, label]) => <label key={field}>
+              {label}<input inputMode="numeric" maxLength={4} value={row[field] ?? ""}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (/^\d{0,4}$/.test(value)) changeEducation(index, { ...row, [field]: value ? Number(value) : null }, quote);
+                }} />
+            </label>)}
+          </div>
+          <label>教育原文<textarea value={quote ?? ""} rows={2} maxLength={1800}
+            onChange={(event) => changeEducation(index, row, event.target.value || null)} /></label>
+          <button className="button subtle" type="button" onClick={() => edit({
+            education: profile.education.filter((_, i) => i !== index),
+          }, { education_quotes: evidence.education_quotes.filter((_, i) => i !== index) })}>移除此项</button>
+        </div>;
+      })}
+      <button className="button secondary" type="button" disabled={profile.education.length >= 100}
+        onClick={() => edit({ education: [...profile.education, emptyEducation] },
+          { education_quotes: [...evidence.education_quotes, null] })}>添加教育经历</button>
+    </details>
+  </>;
 }
 
 function OrganizationEdit({ row, organizations, edit }: {
@@ -160,16 +245,19 @@ export function IngestionReview({ task, busy, next, submit }: {
   const draft = task.draft;
   const [official, setOfficial] = useState(draft?.official ?? {
     name: task.input_name ?? "", birth_ym: null, current_status: null,
+    gender: null, ethnicity: null, hometown_region_id: null, education: [],
   });
+  const [evidence, setEvidence] = useState<ProfileEvidence>(draft?.profile_evidence ?? { education_quotes: [] });
   const [rows, setRows] = useState<EditedRow[]>((draft?.tenures ?? []).map((row, key) => ({ ...row, key })));
   const nextKey = useRef(rows.length);
   const [decision, decide] = useState<{ name: string; choice: Choice }>();
-  const [profileConfirmed, confirmProfile] = useState<Partial<Pick<Profile, "birth_ym" | "current_status">>>({});
+  const [profileConfirmed, confirmProfile] = useState<Partial<ProfileValues>>({});
   const [archiveDiff, setArchiveDiff] = useState<{ id: string; rows: ReviewRow[] }>();
   const [diffError, setDiffError] = useState("");
   const [groupRanks, setGroupRanks] = useState<Record<string, number | null>>({});
   const orgs = useLoad<Items<Organization>>("/api/orgs");
   const organizations = orgs.data?.items ?? [];
+  const regions = new Map(organizations.filter((org) => org.node_type === "region").map((org) => [org.id, org]));
   const groups = [...new Set(rows.map((row) => row.group).filter((group) => group !== undefined))];
   const includesGroup = (row: EditedRow) => row.group_preview &&
     row.group_preview.rows.length > 1 && row.group_preview.rows.every((key) =>
@@ -187,8 +275,27 @@ export function IngestionReview({ task, busy, next, submit }: {
   const target = choice && choice !== "new" ? choice : undefined;
   const diff = archiveDiff && archiveDiff.id === target ? archiveDiff.rows : [];
   const existingProfile = matches.find((person) => person.id === target);
-  const profileChanges = (["birth_ym", "current_status"] as const).filter((key) =>
-    existingProfile && official[key] !== null && official[key] !== existingProfile[key]);
+  const educationAdditions = official.education.filter((row) => !existingProfile?.education.some((old) =>
+    (Object.keys(emptyEducation) as (keyof Education)[]).every((field) => row[field] === old[field])));
+  const profileChanges = profileKeys.filter((key) => existingProfile && (key === "education"
+    ? educationAdditions.length > 0 : official[key] !== null && official[key] !== existingProfile[key]));
+
+  function editProfile(change: Partial<ProfileValues>, quotes?: Partial<ProfileEvidence>) {
+    setOfficial((current) => ({ ...current, ...change }));
+    if (quotes) setEvidence((current) => ({ ...current, ...quotes }));
+    confirmProfile((current) =>
+      Object.fromEntries(Object.entries(current).filter(([key]) => !(key in change))));
+  }
+
+  function profileValue(profile: Draft["matches"][number] | Profile, key: Exclude<keyof ProfileValues, "education">) {
+    if (key === "birth_ym") return dateLabel(profile.birth_ym);
+    if (key === "current_status") return profileStatuses[profile.current_status ?? ""] ?? "未确认";
+    if (key === "hometown_region_id") {
+      const region = regions.get(profile.hometown_region_id ?? "");
+      return region ? regionLabel(region, regions) : "hometown" in profile ? profile.hometown ?? "未记录" : "未记录";
+    }
+    return profile[key] ?? "未记录";
+  }
 
   useEffect(() => {
     if (!target) return;
@@ -215,9 +322,10 @@ export function IngestionReview({ task, busy, next, submit }: {
     alert.rows.push(row);
     aliases.set(row.raw_org_name, alert);
   }
+  const hometownPending = Boolean(evidence.hometown_text && official.hometown_region_id === null);
   const warnings = rows.filter((row) => row.date_warning).length +
     rows.filter((row) => row.principal_candidate).length + aliases.size +
-    (matches.length ? 1 : 0) + (draft?.status_candidate || draft?.birth_warning ? 1 : 0);
+    (matches.length ? 1 : 0) + (draft?.status_candidate || draft?.birth_warning ? 1 : 0) + Number(hometownPending);
   return <form onSubmit={(event) => {
     event.preventDefault();
     const tenures = rows.map((row) => ({
@@ -241,8 +349,9 @@ export function IngestionReview({ task, busy, next, submit }: {
     }));
     submit("commit", {
       decision: target ? "merge" : "new", official_id: target, official, tenures,
-      expected_profile: existingProfile ? Object.fromEntries(profileChanges.filter((key) => profileConfirmed[key] === official[key])
-        .map((key) => [key, existingProfile[key]])) : undefined,
+      profile_evidence: evidence,
+      expected_profile: existingProfile ? Object.fromEntries(profileChanges.filter((key) => key in profileConfirmed)
+        .map((key) => [key, profileConfirmed[key]])) : undefined,
       groups: groups.map((group) => ({
         rows: rows.flatMap((row, index) => row.group === group ? [index] : []),
         rank_override: groupRanks[group] ?? null,
@@ -273,34 +382,32 @@ export function IngestionReview({ task, busy, next, submit }: {
         </div>
       </section>}
       <details open={!draft} className="ingest-row-edit">
-        <summary>{official.name || "人物资料"} · 编辑资料</summary>
+        <summary>{official.name || "人物资料"} · 编辑资料{hometownPending ? " · 籍贯待选择" : ""}</summary>
         <div className="ingest-fields">
           <label>人物姓名<input value={official.name} required maxLength={256}
             onChange={(event) => setOfficial({ ...official, name: event.target.value })} /></label>
-          <DateEdit title="出生年月" value={official.birth_ym}
-            change={(birth_ym) => {
-              setOfficial({ ...official, birth_ym });
-              confirmProfile((previous) => ({ ...previous, birth_ym: undefined }));
-            }} />
-          <label>人物状态<select value={official.current_status ?? ""} onChange={(event) => {
-            setOfficial({ ...official, current_status: event.target.value || null });
-            confirmProfile((previous) => ({ ...previous, current_status: undefined }));
-          }}>
+          <DateEdit title="出生年月" value={official.birth_ym} change={(birth_ym) => editProfile({ birth_ym })} />
+          <label>人物状态<select value={official.current_status ?? ""} onChange={(event) =>
+            editProfile({ current_status: event.target.value || null })}>
             <option value="">未确认</option>
             {Object.entries(profileStatuses).map(([value, label]) =>
               <option key={value} value={value}>{label}</option>)}
           </select></label>
         </div>
+        <PortraitEdit profile={official} evidence={evidence} regions={regions}
+          suggested={draft?.profile_evidence.hometown_text === evidence.hometown_text
+            ? draft?.hometown_choices ?? [] : []} edit={editProfile} />
       </details>
       {profileChanges.length > 0 && existingProfile && <section className="ingest-warning">
         <h3><AlertTriangle size={17} aria-hidden="true" /> 档案资料存在差异</h3>
         {profileChanges.map((key) => <label className="ingest-check" key={key}>
-          <input type="checkbox" checked={profileConfirmed[key] === official[key]} onChange={(event) =>
-            confirmProfile({ ...profileConfirmed, [key]: event.target.checked ? official[key] : undefined })} />
-          {key === "birth_ym" ?
-            "更新出生年月 " + dateLabel(existingProfile.birth_ym) + " → " + dateLabel(official.birth_ym) :
-            "更新人物状态 " + (profileStatuses[existingProfile.current_status ?? ""] ?? "未确认") +
-              " → " + (profileStatuses[official.current_status ?? ""] ?? "未确认")}
+          <input type="checkbox" checked={key in profileConfirmed} onChange={(event) => {
+            if (event.target.checked) confirmProfile({ ...profileConfirmed, [key]: existingProfile[key] });
+            else confirmProfile(Object.fromEntries(Object.entries(profileConfirmed).filter(([field]) => key !== field)));
+          }} />
+          {key === "education" ? "补充教育经历 " + educationAdditions.map(educationLabel).join("；") :
+            "更新" + profileLabels[key] + " " + profileValue(existingProfile, key) +
+              " → " + profileValue(official, key)}
         </label>)}
       </section>}
       {(draft?.status_candidate || draft?.birth_warning) && <div className="ingest-warning">

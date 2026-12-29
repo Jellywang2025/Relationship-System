@@ -6,13 +6,22 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from pydantic import Field
 
-from backend.ingestion_extract import Extraction, covers_dates, date_value, proposal
+from backend.ingestion_extract import (
+    Evidence,
+    Extraction,
+    covers_dates,
+    date_value,
+    education_quote_supported,
+    profile_quote_supported,
+    proposal,
+)
 from backend.ingestion_sources import hint_score
 from backend.record_orgs import add_alias, write_org
 from backend.record_routes import write_group
-from backend.record_store import affected_officials, one, register_short_name
-from backend.records import apply_facts, facts_changed, official_row
+from backend.record_store import affected_officials, one, register_short_name, wire
+from backend.records import apply_facts, facts_changed, official_row, region_ref
 from backend.records_models import (
+    Education,
     GroupInput,
     Input,
     Name,
@@ -36,10 +45,32 @@ STATUS_WORDS = {
 }
 
 
-class ReviewProfile(Input):
+class PortraitValues(Input):
+    gender: Name | None = None
+    ethnicity: Name | None = None
+    hometown_region_id: Name | None = None
+    education: Annotated[list[Education], Field(max_length=100)] | None = None
+
+
+class ReviewProfile(PortraitValues):
     name: Name
     birth_ym: int | None = None
     current_status: Status | None = None
+
+
+class ProfileValues(PortraitValues):
+    birth_ym: int | None = None
+    current_status: Status | None = None
+
+
+class ProfileEvidence(Input):
+    gender_quote: Evidence | None = None
+    ethnicity_quote: Evidence | None = None
+    hometown_text: Name | None = None
+    hometown_quote: Evidence | None = None
+    education_quotes: Annotated[list[Evidence | None], Field(max_length=100)] = Field(
+        default_factory=list
+    )
 
 
 class ReviewTenure(TenureInput):
@@ -49,11 +80,6 @@ class ReviewTenure(TenureInput):
     confirm_role_change: bool = False
     expected_rank_level: Rank | None = None
     confirm_rank_change: bool = False
-
-
-class ProfileValues(Input):
-    birth_ym: int | None = None
-    current_status: Status | None = None
 
 
 class ReviewGroup(Input):
@@ -67,6 +93,7 @@ class Commit(Input):
     decision: Literal["merge", "new"] | None = None
     official: ReviewProfile | None = None
     expected_profile: ProfileValues | None = None
+    profile_evidence: ProfileEvidence | None = None
     tenures: Annotated[list[ReviewTenure], Field(max_length=100)] | None = None
     groups: Annotated[list[ReviewGroup], Field(max_length=100)] = Field(default_factory=list)
 
@@ -75,7 +102,8 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
     register_short_name(conn)
     candidates = conn.execute(
         """
-        SELECT o.id, o.name, o.birth_ym, o.birth_precision, o.current_status, r.name AS hometown
+        SELECT o.id, o.name, o.birth_ym, o.birth_precision, o.current_status, r.name AS hometown,
+               o.gender, o.ethnicity, o.hometown_region_id, o.education_json
         FROM officials o LEFT JOIN org_nodes r ON r.id=o.hometown_region_id
         WHERE o.id=? OR short_name(o.name)=? OR EXISTS (
             SELECT 1 FROM json_each(o.aliases_json) a WHERE short_name(a.value)=?
@@ -93,7 +121,7 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
     )
     people = [
         {
-            **dict(person),
+            **wire(person),
             "recent_tenures": [
                 dict(row)
                 for row in conn.execute(
@@ -119,6 +147,37 @@ def matches(conn: sqlite3.Connection, name: str, task: dict, source: dict) -> li
             ),
         ),
     )
+
+
+def hometown_choices(conn: sqlite3.Connection, raw_name: str | None) -> list[dict]:
+    if not raw_name or not (name := normalize_short_name(raw_name)):
+        return []
+    register_short_name(conn)
+    return [
+        dict(row)
+        for row in conn.execute(
+            """
+            WITH RECURSIVE paths(id, parent_id, name) AS (
+                SELECT id, parent_id, short_name(name) FROM org_nodes WHERE node_type='region'
+                UNION ALL
+                SELECT child.id, parent.parent_id, short_name(parent.name) || child.name
+                FROM paths child JOIN org_nodes parent ON parent.id=child.parent_id
+                WHERE parent.node_type='region'
+            )
+            SELECT id, name FROM org_nodes WHERE node_type='region' AND (
+                id IN (
+                    SELECT id FROM paths WHERE name=? OR (
+                        substr(name, -1) IN ('省', '市', '县', '区')
+                        AND substr(name, 1, length(name) - 1)=?
+                    )
+                ) OR id IN (
+                    SELECT org_node_id FROM org_aliases WHERE short_name(alias_name)=?
+                )
+            ) ORDER BY name, id
+            """,
+            (name, name, name),
+        )
+    ]
 
 
 def org_choices(
@@ -309,13 +368,62 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
             }
         )
     preview_groups(rows)
+    education = profile.education or []
     return {
-        "official": {"name": profile.name, "birth_ym": birth, "current_status": status},
+        "official": {
+            "name": profile.name,
+            "birth_ym": birth,
+            "current_status": status,
+            "gender": profile.gender,
+            "ethnicity": profile.ethnicity,
+            "hometown_region_id": None,
+            "education": [row.model_dump(exclude={"source_quote"}) for row in education],
+        },
+        "profile_evidence": {
+            "gender_quote": profile.gender_quote,
+            "ethnicity_quote": profile.ethnicity_quote,
+            "hometown_text": profile.hometown_text,
+            "hometown_quote": profile.hometown_quote,
+            "education_quotes": [row.source_quote for row in education],
+        },
+        "hometown_choices": hometown_choices(conn, profile.hometown_text),
         "status_candidate": profile.status if profile.status != "unknown" and not status else None,
         "birth_warning": bool(profile.birth_text and birth is None),
         "tenures": rows,
         "matches": people,
     }
+
+
+def verify_portrait(
+    conn: sqlite3.Connection, public: dict, evidence: ProfileEvidence, raw: str
+) -> None:
+    for field, label, quote in (
+        ("gender", "性别", evidence.gender_quote),
+        ("ethnicity", "民族", evidence.ethnicity_quote),
+    ):
+        if field in public and not profile_quote_supported(field, public[field], quote, raw):
+            raise HTTPException(422, f"请引用明确写明{label}的原文")
+    if region := public.get("hometown_region_id"):
+        region_ref(conn, region)
+        if (
+            not evidence.hometown_text
+            or not profile_quote_supported(
+                "hometown", evidence.hometown_text, evidence.hometown_quote, raw
+            )
+            or all(
+                region != choice["id"] for choice in hometown_choices(conn, evidence.hometown_text)
+            )
+        ):
+            raise HTTPException(422, "请选择与籍贯原文相符的标准区划")
+    education = public.get("education", [])
+    if education and (
+        len(education) != len(evidence.education_quotes)
+        or any(
+            not education_quote_supported(Education.model_validate(row), quote, raw)
+            for row, quote in zip(education, evidence.education_quotes)
+        )
+    ):
+        raise HTTPException(422, "请逐项引用写明院校及所填教育资料的原文")
 
 
 def resolve_organization(conn: sqlite3.Connection, row: ReviewTenure) -> None:
@@ -474,6 +582,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
             )
         )
     public = profile.model_dump(exclude_none=True)
+    existing_profile = None
     if identifier:
         baseline = (
             data.expected_profile.model_dump(exclude_unset=True) if data.expected_profile else {}
@@ -482,6 +591,16 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
         if any(existing_profile[key] != value for key, value in baseline.items()):
             raise HTTPException(409, "档案基本资料已变化，请重新核对后保存")
         public = {key: public[key] for key in baseline if key in public}
+    evidence = data.profile_evidence or ProfileEvidence.model_validate(
+        checks["profile_evidence"] if checks else {}
+    )
+    verify_portrait(conn, public, evidence, source["raw_text"])
+    if "education" in public:
+        education = list(existing_profile["education"]) if existing_profile else []
+        for incoming in public["education"]:
+            if incoming not in education:
+                education.append(incoming)
+        public["education"] = education
     identifier = apply_facts(
         conn,
         official_id=identifier,
