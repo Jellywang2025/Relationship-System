@@ -209,6 +209,7 @@ def test_secondment_destination_establishes_institution_for_the_next_clause():
         ("借调期满后正式任{org}副局长。", 4),
         ("完成为期一年的借调，任{org}副局长。", 4),
         ("尚未完成为期一年的借调，任{org}副局长。", 0),
+        ("未能完成为期一年的借调，任{org}副局长。", 0),
         ("为期一年的借调期间，任{org}副局长。", 0),
         ("完成手头工作后继续借调，任{org}副局长。", 0),
     ],

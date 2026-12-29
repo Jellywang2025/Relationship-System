@@ -19,7 +19,10 @@ YEAR_MARK = r"[12]\d{3}(?:\s*年|[./-])"
 LATER = r"(?:其后|后来|随后|此后|之后|以后|继而|接着|然后|后|再|又|并)"
 # 带卸任动作的日期结束当前任职，不能当作下一职的起始日期切开。
 END_ACTION = r"(?:卸任|离任|离职|免去|免职|辞任|辞去|不再担任|结束任职|退休)"
-END_DATE = rf"{YEAR_MARK}(?:\s*\d{{1,2}}\s*月?)?\s*(?:起\s*)?(?:被\s*)?{END_ACTION}"
+END_DATE = (
+    rf"{YEAR_MARK}(?:\s*\d{{1,2}}(?:\s*月(?:\s*\d{{1,2}}\s*日)?)?)?"
+    rf"\s*(?:起\s*)?(?:被\s*)?{END_ACTION}"
+)
 DEPARTURE_DATE = re.compile(END_DATE)
 NEXT_ROLE_DATE = rf"(?!{END_DATE}){YEAR_MARK}"
 ACTIVITY_BREAK = re.compile(

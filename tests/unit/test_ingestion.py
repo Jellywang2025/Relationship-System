@@ -834,9 +834,17 @@ def test_new_date_with_connective_stays_with_successor(instance, offline, separa
         ("2012年5月", "并于2015年3月卸任"),
         ("2012年5月", "，于2015年3月离任"),
         ("2012年5月", "后于2015年3月被免去局长职务"),
+        ("2012年5月", "（2015年3月15日卸任）"),
         ("2012年5月至2015年3月", "，并于2015年3月卸任"),
     ],
-    ids=["comma-resignation", "resignation", "departure", "removal", "repeated-end-date"],
+    ids=[
+        "comma-resignation",
+        "resignation",
+        "departure",
+        "removal",
+        "exact-day",
+        "repeated-end-date",
+    ],
 )
 def test_explicit_departure_date_survives_extraction_and_review(
     instance, offline, appointment, departure
@@ -864,7 +872,10 @@ def test_explicit_departure_date_survives_extraction_and_review(
         task = post(client, TASKS, {"input_raw_text": raw})
         assert process_next(client.app)
         ready = details(client, task)
-        if departure == "，并于2015年3月卸任" and appointment == "2012年5月":
+        if appointment == "2012年5月" and departure in (
+            "，并于2015年3月卸任",
+            "（2015年3月15日卸任）",
+        ):
             invalid = client.post(
                 TASKS + "/" + task["id"] + "/commit",
                 json={
@@ -907,8 +918,9 @@ def test_explicit_departure_date_survives_extraction_and_review(
         assert (saved["start_ym"], saved["end_ym"], saved["source_quote"]) == (201205, 201503, raw)
 
 
-def test_extraction_rejects_start_supported_only_by_departure(instance, offline):
-    raw = "沈汐如。2012年5月任云笙市财政局局长，并于2015年3月卸任。"
+@pytest.mark.parametrize("departure", ["，并于2015年3月卸任", "（2015年3月15日卸任）"])
+def test_extraction_rejects_start_supported_only_by_departure(instance, offline, departure):
+    raw = f"沈汐如。2012年5月任云笙市财政局局长{departure}。"
     seen = offline(
         lambda _: reply(
             {
