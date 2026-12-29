@@ -54,12 +54,30 @@ RESPONSE = {
 }
 
 
+def exploration_variant(text: str) -> str:
+    for original, replacement in (
+        ("贺澄仪", "周谨宁"),
+        ("澄屿", "洛汀"),
+        ("青岚", "栖云"),
+        ("临杉", "临浦"),
+        ("白岚", "白沙"),
+    ):
+        text = text.replace(original, replacement)
+    return text
+
+
+EXPLORATION_TEXT = exploration_variant(TEXT)
+EXPLORATION_RESPONSE = json.loads(exploration_variant(json.dumps(RESPONSE, ensure_ascii=False)))
+
+
 def offline_send(_transport, request: httpx.Request) -> httpx.Response:
     if request.url != httpx.URL("https://model.example.test/v1/chat/completions"):
         raise httpx.ConnectError("浏览器测试仅允许合成模型响应")
     raw = json.loads(request.content)["messages"][1]["content"]
     if raw == TEXT:
         draft = RESPONSE
+    elif raw == EXPLORATION_TEXT:
+        draft = EXPLORATION_RESPONSE
     elif raw == "陆绮湉。":
         draft = {"official": {"name": "陆绮湉", "name_quote": "陆绮湉"}, "tenures": []}
     else:

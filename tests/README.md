@@ -24,6 +24,8 @@ Spec 写定验收条件和关键用例。Antigravity 父会话通过 [Orca 编�
 
 浏览器测试的维护者可用 `APP_E2E_SCREENSHOT_DIR` 指定核对台截图目录。内部 Playwright 服务保留生产队列与落库路径，合成模型仅接管最后一层 HTTP 传输。
 
+从仓库根目录运行 `npm --prefix frontend run e2e:visual` 可复跑八屏。先构建前端并设置 `APP_CHROME_EXECUTABLE`、`APP_E2E_VISUAL_DIR`，本机 Python 不在 PATH 时设置 `CHECK_PYTHON`。构建使用自定义 `APP_FRONTEND_DIR` 时，截图命令沿用同一目录。该命令创建隔离 SQLite 库，使用同一案例贯穿 1280×1024 桌面、390×844 手机视口和全库备份恢复，输出八屏的可见窗口，有滚动内容时另存全页图。
+
 ## 常驻态性能
 
 `bash scripts/check.sh performance <新统计文件>` 在干净提交上启动独立 Linux Compose 实例，核验 2 vCPU、4 GiB 限额，填入固定种子的 1,000 人和 10,000 条任职。全局检索、时光机、增量写入、两跳与三跳路径每组分别记录 5 次预热及 100 次有效请求。增量按完整写入回执计时，随后读回边验证更新后的职务与重合区间。路径逐跳核对人物、关系类型及证据。

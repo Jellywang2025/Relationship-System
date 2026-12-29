@@ -361,7 +361,7 @@ dialog h2 { font-size: 1.32rem; margin-bottom: 12px; }
   .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   h1 { font-size: 1.38rem; }
   .button, input:not([type="checkbox"]), textarea, select,
   .global-search button, button.chip, a.chip, .records-panel details > summary,

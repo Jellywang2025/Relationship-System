@@ -11,7 +11,7 @@ const runDir = mkdtempSync(resolve(tmpdir(), "relationship-chrome-"));
 const chrome = process.env.APP_CHROME_EXECUTABLE;
 const baseURL = external ?? "http://127.0.0.1:17643";
 
-process.env.APP_E2E_USERNAME ??= "browser-fixture";
+process.env.APP_E2E_USERNAME ??= "研究管理员";
 process.env.APP_E2E_PASSWORD ??= randomBytes(24).toString("base64url");
 
 export default defineConfig({

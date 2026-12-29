@@ -1,6 +1,6 @@
 import { ClipboardCheck, ExternalLink, Plus } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { explain, jsonBody, requestJson } from "./api";
 import { IngestionReview } from "./IngestionReview";
 import {
@@ -8,6 +8,8 @@ import {
   type TaskList,
 } from "./ingestionApi";
 import { Feedback } from "./Workspace";
+import { Loading, useLoad, type Items } from "./recordUi";
+import type { Edge } from "./relationship";
 import "./ingestion.css";
 
 type Mode = "single" | "batch" | "paste";
@@ -25,8 +27,8 @@ function SourceReference({ url, title }: { url: string; title: string }) {
 }
 
 function Entry({
-  mode, add, error, busy,
-}: { mode: Mode; add: (task: Task) => void; error: (message: string) => void; busy: boolean }) {
+  mode, add, error, busy, official,
+}: { mode: Mode; add: (task: Task) => void; error: (message: string) => void; busy: boolean; official?: string }) {
   const [pending, setPending] = useState(false);
   const [names, setNames] = useState("");
   const [batch, setBatch] = useState<BatchEntry[]>();
@@ -51,6 +53,7 @@ function Entry({
           add(result.items[0]);
         }
       } else if (mode === "paste" && upload) {
+        if (official) form.set("official_id", official);
         for (const key of ["source_url", "source_note"]) {
           if (!value(key)) form.delete(key);
         }
@@ -59,6 +62,7 @@ function Entry({
         const body = mode === "single" ? urlMode ? { url: value("url") } :
           { input_name: value("name"), input_hint: value("hint") } : {
             input_raw_text: form.get("raw"), source_url: value("source_url"), source_note: value("source_note"),
+            official_id: official,
           };
         add(await requestJson<Task>(ingestion + "/tasks", jsonBody("POST", body)));
       }
@@ -118,9 +122,24 @@ function PasteForTask({ task, submit, busy }: {
   </form>;
 }
 
+function ReviewReceipt({ official, name }: { official: string; name: string }) {
+  const result = useLoad<Items<Edge>>("/api/officials/" + official + "/relations?max_tier=1");
+  const strong = result.data?.items.filter((edge) => edge.tier === 1 && edge.evidence.length > 0).length;
+  return <aside className="panel review-receipt records-controls" aria-label="入库回执">
+    <span className="confirmed" role="status">{name}已入库</span>
+    <Loading busy={result.busy} error={result.error} />
+    {strong !== undefined && <span>当前强关联线索 <strong className="numeric">{strong}</strong> 条</span>}
+    <Link className="text-action" to={"/officials/" + official}>查看档案与证据</Link>
+  </aside>;
+}
+
 export function Ingestion() {
-  const [mode, setMode] = useState<Mode>("batch");
-  const [editing, setEditing] = useState(false);
+  const [parameters] = useSearchParams();
+  const paste = parameters.get("mode") === "paste";
+  const official = parameters.get("official") || undefined;
+  const [mode, setMode] = useState<Mode>(paste ? "paste" : "batch");
+  const [editing, setEditing] = useState(paste);
+  const [receipt, setReceipt] = useState<{ official: string; name: string }>();
   const [list, setList] = useState<TaskList>();
   const [batch, setBatch] = useState<string>();
   const [offset, setOffset] = useState(0);
@@ -183,7 +202,10 @@ export function Ingestion() {
     setBusy(true);
     setError("");
     try {
-      await requestJson(taskPath(task.id) + "/" + name, jsonBody("POST", { ...body, revision: task.revision }));
+      const updated = await requestJson<Task>(taskPath(task.id) + "/" + name, jsonBody("POST", { ...body, revision: task.revision }));
+      if (name === "commit" && updated.official_id) {
+        setReceipt({ official: updated.official_id, name: taskName(updated) });
+      }
       setManual(false);
       if ((name === "commit" || name === "skip") && waiting) setSelected(waiting.id);
       update();
@@ -214,11 +236,12 @@ export function Ingestion() {
           <Plus size={16} aria-hidden="true" /> 新建批次 / 粘贴名单
         </button>
       </div>
-      {(editing || (list && total === 0)) && <Entry key={mode} mode={mode} add={(item) => {
+      {(editing || (list && total === 0)) && <Entry key={mode} mode={mode} official={official} add={(item) => {
         setEditing(false); setBatch(item.batch_id ?? undefined); setOffset(0);
         setSelected(item.id); setManual(false); update();
       }} error={setError} busy={busy} />}
     </header>
+    {receipt && <ReviewReceipt key={receipt.official} {...receipt} />}
     <Feedback error={error || loadError || detailError || undefined} />
     {!list && !loadError && <p role="status">正在读取采集队列…</p>}
     {list && list.items.length > 0 && <div className="ingest-queue" aria-label="待核对队列">

@@ -1,7 +1,9 @@
 import { Building2, ChevronDown, ChevronRight, Folder, GitMerge, Plus, Search } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, editPatch, field,
   nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label, ranks } from "./recordUi";
+import { monthLabel } from "./relationship";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
   school: "高校与党校", soe_or_other: "国企与事业单位" };
@@ -9,6 +11,32 @@ const regions = { country: "国家／中央", province: "省", city: "地级市"
 const categories = { party_committee: "党委", government: "政府", hub_office: "中枢办公厅",
   org_dept: "组织", discipline: "纪检", politics_law: "政法", finance_econ: "财经",
   legislature_cppcc: "人大政协", training: "党校培训", other: "其他" };
+
+type OrgTenures = {
+  official_id: string;
+  name: string;
+  tenures: { id: string; title: string; start_ym: number; end_ym: number | null; is_current: boolean; rank_level: number }[];
+};
+
+function OrgAppointments({ org }: { org: Org }) {
+  const records = useLoad<Items<OrgTenures>>("/api/timeline?" + new URLSearchParams({
+    org_id: org.id, start_ym: "100001", end_ym: "999912", include_descendants: "false",
+  }));
+  const rows = (records.data?.items ?? []).flatMap((person) =>
+    person.tenures.map((tenure) => ({ ...tenure, name: person.name, person: person.official_id })));
+  rows.sort((a, b) => b.start_ym - a.start_ym || a.name.localeCompare(b.name, "zh-CN"));
+  return <section className="panel records-panel stack">
+    <div className="record-heading"><h2>关联任职记录</h2>
+      {records.data && <small className="muted">{records.data.items.length} 人 · {rows.length} 段时间明确的任职</small>}</div>
+    <Loading busy={records.busy} error={records.error} />
+    {records.data && !rows.length && <p className="muted">暂无可按年月定位的直接任职。</p>}
+    <ul className="org-appointment-list">{rows.slice(0, 4).map((row) => <li key={row.id}>
+      <Link className="record-link" to={`/officials/${row.person}?view=career`}>{row.name}</Link>
+      <span className="numeric">{monthLabel(row.start_ym)}–{row.is_current ? "至今" : monthLabel(row.end_ym)}</span>
+      <span>{row.title}{row.rank_level > 0 ? ` · ${ranks[row.rank_level]}` : ""}</span>
+    </li>)}</ul>
+  </section>;
+}
 
 function OrgEditor({ org, orgs, mode, onSaved }: {
   org?: Org; orgs: Org[]; mode: "edit" | "merge" | null; onSaved: (id: string) => void;
@@ -209,6 +237,7 @@ export function Organizations() {
                   aria-pressed={node.id === selected} className="chip" onClick={() => setSelected(node.id)}>{node.name}</button>)}</div>
               </> : <p className="muted">尚未绑定沿革组。</p>}
             </section>
+            <OrgAppointments org={active} />
           </>}
         </>}
         {(active || creating) && <OrgEditor key={`${selected}-${revision}`} org={active} orgs={orgs} mode={mode}

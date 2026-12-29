@@ -72,7 +72,7 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
     const id = await create("officials", {
       name: person.name, current_title: person.title, current_status: person.status,
       hometown_region_id: city, gender: "女", birth_ym: 197205,
-      tags: ["档案协调"], topics: ["澄屿档案沿革", "青岚任职核对"],
+      tags: ["档案协调", "重点跟踪"], topics: ["澄屿档案沿革", "青岚任职核对"],
     });
     await create(`officials/${id}/tenures`, {
       org_node_id: office, title: person.title, start_ym: person.start, end_ym: person.end, rank_level: person.rank,
@@ -159,6 +159,7 @@ test("桌面和手机浏览同一组合成资料与设置", async ({ page, brows
   await expect(page.getByRole("heading", { name: "账号安全" })).toBeVisible();
   await screenshot(page, "07-account");
   await page.goto(profile);
+  await page.getByRole("button", { name: "履历", exact: true }).click();
   await expect(page.getByRole("heading", { name: "履历时间线" })).toBeVisible();
   await expect.soft(page.locator(".dossier-heading")).toContainText("澄屿市", { timeout: 1500 });
   await screenshot(page, "02-profile");

@@ -9,13 +9,15 @@ import { Settings } from "./Settings";
 import { Organizations } from "./Organizations";
 import { OfficialPage, People } from "./People";
 import { Timeline } from "./Timeline";
+import { GraphPage } from "./GraphPage";
 import { Ingestion } from "./Ingestion";
 import { Feedback, Workspace } from "./Workspace";
 import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-700.css";
 import "./styles.css";
+import "./exploration.css";
 
-const protectedPaths = ["/", "/officials", "/orgs", "/timeline", "/ingestion", "/settings", "/settings/backup", "/settings/security"];
+const protectedPaths = ["/", "/officials", "/orgs", "/timeline", "/graph", "/ingestion", "/settings", "/settings/backup", "/settings/security"];
 
 function App() {
   const location = useLocation();
@@ -87,7 +89,8 @@ function App() {
         <Route path="/officials/:id" element={<OfficialPage />} />
         <Route path="/orgs" element={<Organizations />} />
         <Route path="/timeline" element={<Timeline />} />
-        <Route path="/ingestion" element={<Ingestion />} />
+        <Route path="/graph" element={<GraphPage />} />
+        <Route path="/ingestion" element={<Ingestion key={location.search} />} />
         <Route path="/settings" element={<Settings username={user.username} signedOut={signOut} />} />
         <Route path="/settings/backup" element={<Backup signedOut={signOut} />} />
         <Route path="/settings/security" element={<Account signedOut={signOut} />} />

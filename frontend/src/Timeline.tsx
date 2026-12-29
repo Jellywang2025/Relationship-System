@@ -1,6 +1,8 @@
 import { History } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { RelationshipPaths } from "./RelationshipPaths";
+import { comparisonUrl } from "./relationship";
 import {
   type Items, type Org, dateLabel, field, Loading, numeric, OrgOptions, ranks, RecordForm,
   saveRecord, useAction, useLoad,
@@ -86,11 +88,12 @@ export function Timeline() {
   const [query, setQuery] = useState<string | null>(null);
   const [range, setRange] = useState<Window | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [minRank, setMinRank] = useState(0);
   const result = useLoad<Items<Snapshot>>(query);
-  const people = result.data?.items ?? [];
+  const people = (result.data?.items ?? []).filter((person) => person.tenures.some((row) => row.rank_level >= minRank));
   const compare = selected.flatMap((id) => people.find((person) => person.official_id === id) ?? []);
   return <div className="stack timeline">
-    <header className="page-title"><h1>时光机</h1></header>
+    <header className="page-title"><h1>历史时空还原与路径追踪</h1></header>
     <section className="panel records-panel timeline-panel">
       <div className="timeline-filters stack">
       <h2 className="section-heading">历史时空切片查询</h2>
@@ -111,6 +114,10 @@ export function Timeline() {
         <label className="check-row"><input name="descendants" type="checkbox" />包含下辖机构</label>
         <label>起始年月<input type="month" name="start" required min="1000-01" max="9999-12" /></label>
         <label>结束年月<input type="month" name="end" required min="1000-01" max="9999-12" /></label>
+        <label>最低在岗职级<select value={minRank} onChange={(event) => {
+          setMinRank(Number(event.target.value)); setSelected([]);
+        }}><option value={0}>不限</option>{ranks.slice(1).map((rank, index) =>
+          <option value={index + 1} key={rank}>{rank}及以上</option>)}</select></label>
       </RecordForm>}
       </div>
       <Loading busy={result.busy} error={result.error} />
@@ -118,7 +125,8 @@ export function Timeline() {
       <div className="snapshot-summary record-heading">
         <h2><span className="numeric">{people.length}</span> 位任职人员</h2>
         {people.length > 0 && <p className="muted">已选 <span className="numeric">{compare.length}</span> 人对比
-          {compare.length === 2 && <a href="#timeline-comparison" className="text-action">查看并排时间轴</a>}
+          {compare.length === 2 && <Link to={comparisonUrl(compare[0].official_id, compare[1].official_id)}
+            className="text-action">查看双人泳道</Link>}
         </p>}
       </div>
       {!people.length ? <p className="timeline-empty muted">该时空切片没有查到任职履历。</p> : <table className="snapshot-table">
@@ -135,5 +143,6 @@ export function Timeline() {
       </>}
     </section>
     {compare.length === 2 && <div id="timeline-comparison"><Comparison people={compare} /></div>}
+    <RelationshipPaths />
   </div>;
 }

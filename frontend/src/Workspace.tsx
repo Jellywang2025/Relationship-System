@@ -1,5 +1,5 @@
 import {
-  Building2, ChartNoAxesCombined, ClipboardCheck, GitFork, LayoutGrid, LogOut, Menu, Search, Settings,
+  Building2, ChartNoAxesCombined, ClipboardCheck, GitFork, LayoutGrid, LogOut, Menu, Network, Plus, Search, Settings,
   Shield, ShieldCheck, UserRoundSearch,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -9,8 +9,9 @@ import { type Items, type Person, useLoad } from "./recordUi";
 const library = [
   { path: "/", label: "总览与搜索", icon: LayoutGrid },
   { path: "/officials", label: "官员档案库", icon: UserRoundSearch },
-  { path: "/timeline", label: "时光机", icon: ChartNoAxesCombined },
   { path: "/ingestion", label: "线索核查", icon: ClipboardCheck },
+  { path: "/graph", label: "关系图谱", icon: Network },
+  { path: "/timeline", label: "时光机", icon: ChartNoAxesCombined },
   { path: "/orgs", label: "机构树治理", icon: Building2 },
   { path: "/settings", label: "系统设置", icon: Settings },
 ];
@@ -77,12 +78,13 @@ export function Workspace({
   children: ReactNode;
 }) {
   const { pathname } = useLocation();
+  const compact = pathname.startsWith("/officials/");
   const [mobileOpen, setMobileOpen] = useState(false);
   const encrypted = window.location.protocol === "https:";
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   const ConnectionIcon = encrypted ? ShieldCheck : Shield;
   return (
-    <div className="workspace">
+    <div className="workspace" data-profile={compact}>
       <a className="skip-link" href="#main">跳到主要内容</a>
       <header className="mobile-header">
         <Link to="/" aria-label="脉络 · 首页"><Brand /></Link>
@@ -110,7 +112,14 @@ export function Workspace({
       </aside>
       <main id="main" className="content" tabIndex={-1}>
         {pathname !== "/" && pathname !== "/officials" && pathname !== "/ingestion" &&
-          <div className="workspace-search"><GlobalSearch key={pathname} /></div>}
+          <div className="workspace-search">
+            {compact && <button type="button" className="button secondary mobile-menu" aria-label="菜单" aria-controls="main-nav"
+              aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu size={19} aria-hidden="true" /></button>}
+            <GlobalSearch key={pathname} />
+            {compact && <Link className="button secondary mobile-paste" to="/ingestion?mode=paste">
+              <Plus size={16} aria-hidden="true" /> 粘贴
+            </Link>}
+          </div>}
         {children}
       </main>
     </div>

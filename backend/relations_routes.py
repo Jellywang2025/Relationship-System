@@ -306,6 +306,46 @@ Depth = Annotated[int, Query(ge=1, le=2)]
 Hops = Annotated[int, Query(ge=1, le=3)]
 
 
+@router.get("/relations/summary")
+def relation_summary(request: Request, limit: Annotated[int, Query(ge=1, le=20)] = 4):
+    with relation_snapshot(request) as conn:
+        eligible = """
+            FROM relation_edges e
+            WHERE e.tier = 1 AND NOT EXISTS (
+                SELECT 1 FROM manual_relations m
+                WHERE m.official_a_id = e.official_a_id AND m.official_b_id = e.official_b_id
+                    AND m.status = 'excluded'
+            )
+        """
+        counts = conn.execute(
+            """
+            SELECT count(*) AS total, coalesce(sum(EXISTS (
+                SELECT 1 FROM manual_relations m
+                WHERE m.official_a_id = e.official_a_id AND m.official_b_id = e.official_b_id
+                    AND m.status = 'confirmed'
+            )), 0) AS confirmed
+            """
+            + eligible
+        ).fetchone()
+        pairs = [
+            tuple(row)
+            for row in conn.execute(
+                "SELECT e.official_a_id, e.official_b_id "
+                + eligible
+                + " ORDER BY e.composite_score DESC, e.official_a_id, e.official_b_id LIMIT ?",
+                (limit,),
+            )
+        ]
+        reader = RelationReader(conn, 1, (None, None))
+        reader.read_pairs(set(pairs))
+        people = profiles(conn, {identifier for pair in pairs for identifier in pair})
+        return {
+            **dict(counts),
+            "edges": [reader.adjacent[a][b] for a, b in pairs],
+            "nodes": list(people.values()),
+        }
+
+
 @router.get("/officials/{identifier}/relations")
 def list_relations(request: Request, identifier: str, max_tier: Tier = 3):
     with relation_snapshot(request) as conn:

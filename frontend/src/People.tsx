@@ -1,4 +1,4 @@
-import { ArrowRight, Building2, FolderOpen, Pencil, Plus, Tags, UserCheck, UsersRound } from "lucide-react";
+import { ArrowRight, FilePlus2, FolderOpen, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
@@ -7,8 +7,11 @@ import {
   removeRecord, saveRecord, statuses, useAction, useLoad,
 } from "./recordUi";
 import { Career } from "./Career";
+import { HighScoreActivity, OverviewStats, useHomeOverview } from "./HomeOverview";
+import { ProfileRelations } from "./ProfileRelations";
 import { QuickNote, Research, Sources } from "./Research";
 import { GlobalSearch } from "./Workspace";
+import type { Edge, GraphPerson } from "./relationship";
 
 type SearchPerson = Person & { tags: string[]; topics: string[] };
 
@@ -22,6 +25,7 @@ export function People({ archive = false }: { archive?: boolean }) {
   const matches = useLoad<Items<SearchPerson>>(filtered ? "/api/search?" + parameters.toString() : null, 175);
   const result = filtered ? matches : catalog;
   const orgs = useLoad<Items<Org>>("/api/orgs");
+  const home = useHomeOverview(!archive);
   const action = useAction();
   const navigate = useNavigate();
   function change(key: string, value: string) {
@@ -30,6 +34,7 @@ export function People({ archive = false }: { archive?: boolean }) {
     setParameters(next, { replace: true });
   }
   const all = catalog.data?.items;
+  const tracked = all?.filter((person) => person.tags.some((tag) => tag === "重点跟踪" || tag === "重点追踪")) ?? [];
   const topics = [...new Set(all?.flatMap((person) => person.topics))];
   const tags = [...new Set(all?.flatMap((person) => person.tags))];
   const shortcuts = [...tags.map((name) => ({ name, key: "tag" })),
@@ -55,8 +60,9 @@ export function People({ archive = false }: { archive?: boolean }) {
           onChange={(event) => change("min_rank", event.target.value)}>
           <option value="">行政级别</option>{rankOptions}
         </select>
-        <button className="button primary" type="button" aria-expanded={creating}
-          onClick={() => setCreating(!creating)}><Plus size={17} aria-hidden="true" /> 新建档案</button>
+        {archive ? <button className="button primary" type="button" aria-expanded={creating}
+          onClick={() => setCreating(!creating)}><Plus size={17} aria-hidden="true" /> 新建档案</button> :
+          <Link className="button primary" to="/ingestion?mode=paste"><Plus size={17} aria-hidden="true" /> 采集或粘贴履历</Link>}
       </div>
       <div className="search-shortcuts">
         {shortcuts.length > 0 && <div className="records-controls">
@@ -83,6 +89,8 @@ export function People({ archive = false }: { archive?: boolean }) {
           {filtered && <button type="button" className="button secondary"
             onClick={() => setParameters({}, { replace: true })}>清除检索条件</button>}
         </details>
+        {!archive && <button className="button subtle" type="button" aria-expanded={creating}
+          onClick={() => setCreating(!creating)}><FilePlus2 size={16} aria-hidden="true" /> 新建档案</button>}
       </div>
       <Loading busy={orgs.busy} error={orgs.error} />
     </section>
@@ -98,26 +106,17 @@ export function People({ archive = false }: { archive?: boolean }) {
         <label>当前状态<select name="status" defaultValue="unknown"><Options values={statuses} /></select></label>
       </RecordForm>
     </section>}
-    {!archive && all && orgs.data && <div className="overview-stats" aria-label="知识库概览">
-      {[
-        { label: "已入库官员", count: all.length, unit: "人", icon: UsersRound },
-        { label: "标准机构与区划", count: orgs.data.items.length, unit: "个", icon: Building2 },
-        { label: "在任官员", count: all.filter((person) => person.current_status === "active").length, unit: "人", icon: UserCheck },
-        { label: "已登记专题", count: topics.length, unit: "项", icon: Tags },
-      ].map(({ label, count, unit, icon: Icon }) => <div className="panel stat-card" key={label}>
-        <span>{label}</span><Icon size={19} aria-hidden="true" />
-        <div><strong className="numeric">{count}</strong> {unit}</div>
-      </div>)}
-    </div>}
+    {!archive && all && orgs.data && <OverviewStats people={all.length} orgs={orgs.data.items} home={home} />}
     <Loading busy={result.busy} error={result.error} />
-    {result.data && <div className={archive || filtered || !topics.length ? "" : "overview-columns"}>
+    {result.data && <div className={archive || filtered ? "" : "overview-columns"}>
       <section className="records-panel stack" aria-label="检索结果">
       <div className="record-heading">
-        <h2>{filtered ? "检索结果" : "人物档案"} <span className="muted numeric">({result.data.items.length})</span></h2>
+        <h2>{filtered ? "检索结果" : !archive && tracked.length ? "重点跟踪官员" : "人物档案"}
+          {(archive || filtered) && <span className="muted numeric"> ({result.data.items.length})</span>}</h2>
         {!archive && !filtered && <Link className="text-action" to="/officials">查看全部档案 <ArrowRight size={15} aria-hidden="true" /></Link>}
       </div>
       {result.data.items.length === 0 && <p className="muted">没有符合条件的人物。</p>}
-      <ul className="person-grid">{(archive || filtered ? result.data.items : result.data.items.slice(0, 6)).map((person) =>
+      <ul className="person-grid">{(archive || filtered ? result.data.items : (tracked.length ? tracked : result.data.items).slice(0, 4)).map((person) =>
         <li className="panel person-card" key={person.id}>
         <div className="record-heading">
           <Link className="record-link" to={`/officials/${person.id}`}>{person.name}</Link>
@@ -132,6 +131,7 @@ export function People({ archive = false }: { archive?: boolean }) {
         </div>}
       </li>)}</ul>
       </section>
+      {!archive && !filtered && <HighScoreActivity data={home.summary.data} />}
       {!archive && !filtered && topics.length > 0 && <section className="records-panel stack">
         <h2>研判专题</h2>
         <ul className="panel topic-list">{topics.slice(0, 6).map((name) => <li key={name}>
@@ -226,9 +226,16 @@ function OfficialRecord({ id }: { id: string }) {
   const result = useLoad<Profile>(path);
   const orgs = useLoad<Items<Org>>("/api/orgs");
   const source = useLoad<Items<Archive>>(path + "/sources");
+  const relations = useLoad<Items<Edge>>(path + "/relations");
+  const people = useLoad<Items<GraphPerson>>("/api/officials");
   const action = useAction();
   const navigate = useNavigate();
-  const [tab, setTab] = useState("履历");
+  const [parameters, setParameters] = useSearchParams();
+  const compare = parameters.get("compare");
+  const tab = parameters.get("view") ?? "relations";
+  function setTab(view: string) {
+    setParameters(view === "relations" ? (compare ? { compare } : {}) : { view }, { replace: true, preventScrollReset: true });
+  }
   const profile = result.data;
   if (!profile || !orgs.data) {
     return <Loading busy={result.busy || orgs.busy} error={result.error || orgs.error} />;
@@ -238,7 +245,7 @@ function OfficialRecord({ id }: { id: string }) {
     profile.gender, profile.birth_ym && dateLabel(profile.birth_ym, profile.birth_precision ?? undefined),
     profile.ethnicity, hometown,
   ].filter(Boolean).join(" · ");
-  return <div className="stack dossier">
+  return <div className="stack dossier" data-clues={tab === "relations"}>
     <header className="panel dossier-heading">
       <div className="dossier-identity">
         <div className="records-controls"><h1>{profile.name}</h1>
@@ -251,18 +258,35 @@ function OfficialRecord({ id }: { id: string }) {
           {profile.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}
         </div>}
       </div>
-      <div className="records-controls">
-        <button type="button" className="button secondary" onClick={() => setTab("基础画像")}>
+      <div className="records-controls dossier-actions">
+        <Link className="button secondary" to={"/ingestion?" + new URLSearchParams({ mode: "paste", official: id })}>
+          <FilePlus2 size={16} aria-hidden="true" /> 更新履历
+        </Link>
+        <button type="button" className="button secondary" onClick={() => setTab("edit")}>
           <Pencil size={16} aria-hidden="true" /> 编辑档案
         </button>
         <a href="#quick-note-input" className="button primary"><Plus size={17} aria-hidden="true" /> 记一条笔记</a>
       </div>
     </header>
     {action.message}
-    <nav className="record-tabs" aria-label="档案内容">{["履历", "基础画像", "私有研判", "原始资料"].map((name) =>
-      <button key={name} type="button" className="button subtle" aria-pressed={tab === name}
-        onClick={() => setTab(name)}>{name}</button>)}</nav>
-    {tab === "履历" && <div className="dossier-layout">
+    <nav className="record-tabs profile-tabs" aria-label="档案内容">
+      <button type="button" className="button subtle" aria-pressed={tab === "relations"}
+        onClick={() => setTab("relations")}><span className="desktop-label">并排履历时间轴</span><span className="mobile-label">强关联</span></button>
+      <button type="button" className="button subtle" aria-pressed={tab === "career"} onClick={() => setTab("career")}>履历</button>
+      <button type="button" className="button subtle" aria-label="私有研判" aria-pressed={tab === "research"} onClick={() => setTab("research")}>
+        <span className="desktop-label">私有研判</span><span className="mobile-label">笔记</span>
+      </button>
+      <Link className="button subtle" to={"/graph?" + new URLSearchParams({ focus: id, ...(compare ? { compare } : {}) })}>
+        <span className="desktop-label">关系图谱</span><span className="mobile-label">简图</span>
+      </Link>
+      <button type="button" className="button subtle desktop-label" aria-pressed={tab === "sources"} onClick={() => setTab("sources")}>原始资料</button>
+    </nav>
+    {tab === "relations" && <>
+      <Loading busy={relations.busy || people.busy} error={relations.error ?? people.error} />
+      {relations.data && people.data && <ProfileRelations profile={profile} edges={relations.data.items}
+        people={people.data.items} orgs={orgs.data.items} compare={compare} refresh={relations.refresh} />}
+    </>}
+    {(tab === "career" || (tab === "relations" && relations.data?.items.length === 0 && !compare)) && <div className="dossier-layout">
       <section className="panel records-panel stack dossier-facts">
         <h2>档案摘要</h2>
         <dl className="facts">
@@ -275,18 +299,20 @@ function OfficialRecord({ id }: { id: string }) {
         </div>}
       </section>
       {source.data
-        ? <Career profile={profile} orgs={orgs.data.items} sources={source.data.items} refresh={result.refresh} />
+        ? <div className="stack"><Link className="text-action mobile-label" to="?view=sources">原始资料</Link>
+          <Career profile={profile} orgs={orgs.data.items} sources={source.data.items}
+            refresh={() => { result.refresh(); relations.refresh(); }} /></div>
         : <Loading busy={source.busy} error={source.error} />}
     </div>}
-    {tab === "基础画像" && <div className="stack">
-      <ProfileEditor profile={profile} orgs={orgs.data.items} onSaved={result.refresh} />
+    {tab === "edit" && <div className="stack">
+      <ProfileEditor profile={profile} orgs={orgs.data.items} onSaved={() => { result.refresh(); relations.refresh(); }} />
       <button type="button" className="button secondary remove-profile" disabled={action.busy} onClick={() => {
         if (window.confirm(`删除「${profile.name}」及其关联履历、研判与人工关系？`))
           void action.run(async () => { await removeRecord(path); navigate("/"); });
       }}>删除档案</button>
     </div>}
-    {tab === "私有研判" && <Research profile={profile} refresh={result.refresh} />}
-    {tab === "原始资料" && <Sources path={path} result={source} />}
-    {tab !== "私有研判" && <QuickNote path={path} />}
+    {tab === "research" && <Research profile={profile} refresh={result.refresh} refreshRelations={relations.refresh} />}
+    {tab === "sources" && <Sources path={path} result={source} />}
+    {tab !== "research" && <QuickNote path={path} person={profile.name} />}
   </div>;
 }

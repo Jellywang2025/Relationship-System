@@ -146,7 +146,7 @@ test("人物和机构仅保存更改字段并拒绝并发改名", async ({ page,
       await page.getByRole("button", { name: /跨端测试机构/ }).click();
       await page.getByRole("button", { name: "编辑属性" }).click();
     }
-    else await page.getByRole("button", { name: "基础画像" }).click();
+    else await page.getByRole("button", { name: "编辑档案" }).click();
     const alias = page.getByRole("textbox", { name: mode === "org" ? "别名 1" : "曾用名 1", exact: true });
     await expect(alias).toHaveValue(mode === "org" ? "原机构别名" : "原曾用名");
     const other = page.getByLabel(mode === "org" ? "行政层级" : "现任或最后职务", { exact: true });

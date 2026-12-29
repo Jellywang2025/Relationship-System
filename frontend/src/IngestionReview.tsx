@@ -350,13 +350,14 @@ export function IngestionReview({ task, busy, next, submit }: {
       <section className="ingest-preview">
         <h3><CheckCircle2 size={17} aria-hidden="true" /> 履历预览
           {warnings > 0 && <span className="ingest-count alert">{warnings} 处待核对</span>}</h3>
+        <p className="ingest-rank-note">职级建议供核对。普通城市按地级市估算，特殊编制请按原文人工修正。</p>
         <div className="ingest-table-scroll"><table>
           <thead><tr><th>任期区间</th><th>机构</th><th>职务</th><th>状态</th></tr></thead>
           <tbody>{rows.map((row) => <tr key={row.key}><td className="numeric">{dateRange(row)}</td>
             <td>{row.newOrg ?? organizations.find((org) => org.id === row.org_node_id)?.name ??
               row.org_exact?.name ?? row.raw_org_name}</td>
             <td>{row.title}{row.action && <small>{row.action}</small>}
-              {row.rank_level > 0 && <small>{ranks[row.rank_level]}</small>}
+              {row.rank_level > 0 && <small>{row.rankEdited ? "人工修正" : "职级建议"} · {ranks[row.rank_level]}</small>}
               {includesGroup(row) && row.group_preview && <small>
                 同期任期 · {row.group_preview.rows.length} 项 · {ranks[row.group_preview.max_rank_level]}
               </small>}</td>

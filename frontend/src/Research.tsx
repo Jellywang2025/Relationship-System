@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { requestJson } from "./api";
 import {
   type Archive, type Items, type Person, type Profile, type Relation, directions, field, label,
@@ -14,7 +14,7 @@ function memoText(value: string | null) {
   return (value ?? "").replace(/\r\n?/gu, "\n");
 }
 
-export function QuickNote({ path, refresh }: { path: string; refresh?: () => void }) {
+export function QuickNote({ path, refresh, person }: { path: string; refresh?: () => void; person?: string }) {
   const action = useAction();
   return <section className="panel stack records-panel quick-note" aria-label="快捷笔记">
     {action.message}
@@ -23,7 +23,8 @@ export function QuickNote({ path, refresh }: { path: string; refresh?: () => voi
       form.reset();
       refresh?.();
     }, "已记一笔")}>
-      <label>记一笔<textarea id="quick-note-input" name="note" rows={1} maxLength={100000} required placeholder="写下私有研判" /></label>
+      <label><span className="note-label">记一笔</span><textarea id="quick-note-input" name="note" rows={1}
+        maxLength={100000} required placeholder={person ? `追加关于${person}的私有研判…` : "写下私有研判"} /></label>
     </RecordForm>
   </section>;
 }
@@ -139,18 +140,21 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
   </section>;
 }
 
-export function Research({ profile, refresh }: { profile: Profile; refresh: () => void }) {
+export function Research({ profile, refresh, refreshRelations }: {
+  profile: Profile; refresh: () => void; refreshRelations: () => void;
+}) {
   const path = `/api/officials/${profile.id}`;
   const notes = useLoad<Items<Note>>(path + "/notes");
   const relations = useLoad<Items<Relation>>(`/api/manual-relations?official_id=${profile.id}`);
   const people = useLoad<Items<Person>>("/api/officials");
+  function updateRelations() { relations.refresh(); refreshRelations(); }
   return <div className="stack research-layout">
     <section className="panel stack records-panel"><h2>人工关系</h2>
       <Loading busy={people.busy || relations.busy} error={people.error || relations.error} />
       {people.data && relations.data && <>
         {relations.data.items.map((relation) => <RelationEditor key={relation.id} official={profile} relation={relation}
-          people={people.data!.items} refresh={relations.refresh} />)}
-        <RelationEditor official={profile} people={people.data.items} refresh={relations.refresh} />
+          people={people.data!.items} refresh={updateRelations} />)}
+        <RelationEditor official={profile} people={people.data.items} refresh={updateRelations} />
       </>}
     </section>
     <section className="panel stack records-panel"><h2>研判笔记</h2>
@@ -164,11 +168,11 @@ export function Research({ profile, refresh }: { profile: Profile; refresh: () =
       </li>)}</ul>
     </section>
     <ResearchEditor path={path} profile={profile} refresh={refresh} />
-    <QuickNote path={path} refresh={notes.refresh} />
+    <QuickNote path={path} refresh={notes.refresh} person={profile.name} />
   </div>;
 }
 
-function safeLink(raw: string | null) {
+export function safeLink(raw: string | null) {
   if (!raw) return "";
   try {
     const url = new URL(raw);
@@ -178,12 +182,14 @@ function safeLink(raw: string | null) {
 
 export function Sources({ path, result }: { path: string; result: ReturnType<typeof useLoad<Items<Archive>>> }) {
   const action = useAction();
+  const { hash } = useLocation();
   return <section className="panel stack records-panel"><h2>原始资料</h2>
     <Loading busy={result.busy} error={result.error} />
     {result.data?.items.length === 0 && <p className="muted">还没有原始资料。</p>}
     <div className="stack">{result.data?.items.map((source) => {
       const url = safeLink(source.source_url);
-      return <details key={source.id}><summary>{label(sourceTypes, source.source_type)} · {timestamp(source.fetched_at)}
+      return <details key={source.id} id={"source-" + source.id} open={hash === "#source-" + source.id || undefined}>
+        <summary>{label(sourceTypes, source.source_type)} · {timestamp(source.fetched_at)}
         {source.source_note && ` · ${source.source_note}`}</summary>
         {url && <p><a className="record-link" href={url} target="_blank" rel="noreferrer noopener">查看来源</a>
           {source.external_id && ` · ${source.external_id}`}</p>}

@@ -19,6 +19,43 @@ def add_tenure(client, person, title, start, end, **fields):
     )
 
 
+def test_home_summary_counts_derived_pairs_with_overrides_and_stable_limit(instance):
+    with instance.client() as client:
+        assert client.get("/api/relations/summary").status_code == 401
+        instance.login(client)
+        office = post(client, "/orgs", name="云汀档案馆", node_type="org")["id"]
+        people = [
+            post(client, "/officials", name=name)["id"]
+            for name in ("何予安", "顾宁远", "罗书恒", "夏清妍")
+        ]
+        for person in people[:3]:
+            add_tenure(client, person, "馆员", 202001, 202012, org_node_id=office)
+        for a, b, status in (
+            (people[0], people[1], "confirmed"),
+            (people[0], people[2], "excluded"),
+            (people[0], people[3], "confirmed"),
+        ):
+            post(
+                client,
+                "/manual-relations",
+                official_a_id=a,
+                official_b_id=b,
+                relation_type="other",
+                status=status,
+            )
+        result = read(client, "/relations/summary", limit=1)
+        assert (result["total"], result["confirmed"]) == (2, 1)
+        (edge,) = result["edges"]
+        expected = min(
+            tuple(sorted(pair)) for pair in ((people[0], people[1]), (people[1], people[2]))
+        )
+        assert (edge["official_a_id"], edge["official_b_id"]) == expected
+        assert {node["id"] for node in result["nodes"]} == set(expected)
+        assert edge["evidence"][0]["org_name"] == "云汀档案馆"
+        assert edge["evidence"][0]["overlap_months"] == 12
+        assert client.get("/api/relations/summary", params={"limit": 1000}).status_code == 422
+
+
 @pytest.mark.parametrize(
     "quote",
     [
