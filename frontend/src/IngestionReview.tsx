@@ -12,6 +12,7 @@ type EditedRow = ReviewRow & {
   key: number; remember_alias?: boolean; newOrg?: string; region?: string; group?: string;
   confirm_date_evidence?: boolean;
   confirm_role_change?: boolean;
+  principalEdited?: boolean;
 };
 type Choice = "new" | string;
 const stages: Record<string, string> = {
@@ -114,6 +115,7 @@ function EditRow({ row, organizations, edit, remove, canGroup, merging }: {
       <label>明确服务对象<input value={row.explicit_principal_name ?? ""} maxLength={256}
         onChange={(event) => edit({
           explicit_principal_name: event.target.value || null, confirm_role_change: false,
+          principalEdited: true,
         })} /></label>
       {row.record_kind === "employment" && <label>任职角色<select value={row.role_type}
         onChange={(event) => edit({ role_type: event.target.value, confirm_role_change: false })}>
@@ -208,7 +210,9 @@ export function IngestionReview({ task, busy, next, submit }: {
       start_ym: row.start_ym, end_ym: row.end_ym, is_current: row.is_current,
       raw_date_text: row.raw_date_text, is_concurrent: row.is_concurrent, is_acting: row.is_acting,
       role_type: row.explicit_principal_name && row.record_kind === "employment" ? "secretary" : row.role_type,
-      rank_level: row.rank_level, explicit_principal_name: row.explicit_principal_name,
+      rank_level: row.rank_level,
+      explicit_principal_name: row.principalEdited || row.explicit_principal_name !== null
+        ? row.explicit_principal_name : undefined,
       source_quote: row.source_quote, org_node_id: row.org_node_id, remember_alias: row.remember_alias ?? false,
       confirm_date_evidence: row.confirm_date_evidence ?? false,
       confirm_role_change: row.confirm_role_change ?? false,
@@ -318,7 +322,10 @@ export function IngestionReview({ task, busy, next, submit }: {
           <p>{row.title} · {row.principal_candidate}</p>
           {row.principal_supported && <label className="ingest-check"><input type="checkbox"
             checked={row.explicit_principal_name === row.principal_candidate} onChange={(event) =>
-              edit(row.key, { explicit_principal_name: event.target.checked ? row.principal_candidate : null })} />
+              edit(row.key, {
+                explicit_principal_name: event.target.checked ? row.principal_candidate : null,
+                principalEdited: true,
+              })} />
             原文明确写明服务对象</label>}
         </section>)}
       <section className="ingest-preview">

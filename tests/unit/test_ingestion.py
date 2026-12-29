@@ -158,8 +158,8 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
         if request.url.params.get("exintro"):
             assert request.url.params["titles"] == f"{other_title}|{title}"
             pages = [
-                {"title": other_title, "extract": "沄禾市教育工作者。"},
-                {"title": title, "extract": "兰岫市档案工作者。"},
+                {"title": other_title, "extract": "1975年生，沄禾市教育工作者。"},
+                {"title": title, "extract": "1971年生，兰岫市档案工作者。"},
             ]
         elif request.url.params["titles"] == title:
             pages = [{"title": title, "extract": RAW, "pageprops": {"wikibase_item": "Q4103162"}}]
@@ -187,12 +187,20 @@ def test_wikipedia_disambiguation_requires_selection_then_archives_q_code(instan
             },
         )
         post(client, "/api/officials", {"name": "沈汐如"})
-        local = post(client, "/api/officials", {"name": "沈汐如", "hometown_region_id": town["id"]})
-        task = post(client, TASKS, {"input_name": "沈汐如", "input_hint": "兰岫"})
+        local = post(
+            client,
+            "/api/officials",
+            {
+                "name": "沈汐如",
+                "hometown_region_id": town["id"],
+                "birth_ym": 197108,
+            },
+        )
+        task = post(client, TASKS, {"input_name": "沈汐如", "input_hint": "1971年"})
         assert process_next(client.app)
         choice = details(client, task)
         assert choice["status"] == "disambiguation_required"
-        assert choice["disambiguation_candidates"][0]["summary"] == "兰岫市档案工作者。"
+        assert choice["disambiguation_candidates"][0]["summary"] == "1971年生，兰岫市档案工作者。"
         assert len(choice["disambiguation_candidates"]) == 2
         assert len(seen) == 3
         path = TASKS + "/" + task["id"] + "/select"
@@ -618,8 +626,11 @@ def test_wikipedia_rate_limit_pauses_only_wiki_work_after_restart(instance, offl
     assert [request.url.host for request in seen] == ["zh.wikipedia.org", "model.example.test"]
 
 
-def test_successor_without_new_date_cannot_inherit_previous_roles_dates(instance, offline):
-    raw = "沈汐如。2012年5月至2015年3月任云笙市财政局副局长，后任云笙市财政局局长。"
+@pytest.mark.parametrize("transition", ["后任", "后来任"])
+def test_successor_without_new_date_cannot_inherit_previous_roles_dates(
+    instance, offline, transition
+):
+    raw = f"沈汐如。2012年5月至2015年3月任云笙市财政局副局长，{transition}云笙市财政局局长。"
 
     def handler(request):
         return reply(
@@ -646,6 +657,101 @@ def test_successor_without_new_date_cannot_inherit_previous_roles_dates(instance
         ready = details(client, task)
         assert ready["status"] == "failed"
         assert len(seen) == 2
+
+
+@pytest.mark.parametrize("separator", ["，", ""])
+def test_new_date_with_connective_stays_with_successor(instance, offline, separator):
+    raw = f"沈汐如。2012年5月至2015年3月任云笙市财政局副局长{separator}并于2016年升任云笙市财政局局长。"
+    seen = offline(
+        lambda _: reply(
+            {
+                "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+                "tenures": [
+                    {
+                        "raw_org_name": "云笙市财政局",
+                        "title": "局长",
+                        "source_quote": raw,
+                        "start_text": "2016年",
+                    }
+                ],
+            }
+        )
+    )
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        ready = details(client, task)
+        assert ready["status"] == "pending_review"
+        assert ready["draft"]["tenures"][0]["start_ym"] == 2016
+        assert len(seen) == 1
+        result = post(
+            client,
+            TASKS + "/" + task["id"] + "/commit",
+            {
+                "revision": ready["revision"],
+                "decision": "new",
+            },
+        )
+        profile = client.get("/api/officials/" + result["official_id"]).json()
+        assert profile["tenures"][0]["raw_start_ym"] == 2016
+
+
+def test_existing_principal_changes_only_when_explicitly_confirmed_and_present(instance, offline):
+    raw = "沈汐如。2014年至2016年任兰岫市委办宋秋澜同志的秘书。"
+    draft = {
+        "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+        "tenures": [
+            {
+                "raw_org_name": "兰岫市委办",
+                "title": "秘书",
+                "source_quote": raw,
+                "start_text": "2014年",
+                "end_text": "2016年",
+                "role_type": "secretary",
+            }
+        ],
+    }
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        row = {
+            "raw_org_name": "兰岫市委办",
+            "title": "秘书",
+            "source_quote": raw,
+            "start_ym": 2014,
+            "end_ym": 2016,
+            "role_type": "secretary",
+        }
+        task = post(client, TASKS, {"input_raw_text": raw})
+        assert process_next(client.app)
+        result = post(
+            client,
+            TASKS + "/" + task["id"] + "/commit",
+            {
+                "revision": details(client, task)["revision"],
+                "decision": "new",
+                "tenures": [{**row, "explicit_principal_name": "宋秋澜"}],
+            },
+        )
+        official_id = result["official_id"]
+        current = "/api/officials/" + official_id
+        for submitted, expected in [({}, "宋秋澜"), ({"explicit_principal_name": None}, None)]:
+            followup = post(client, TASKS, {"input_raw_text": raw})
+            assert process_next(client.app)
+            post(
+                client,
+                TASKS + "/" + followup["id"] + "/commit",
+                {
+                    "revision": details(client, followup)["revision"],
+                    "decision": "merge",
+                    "official_id": official_id,
+                    "tenures": [{**row, **submitted, "confirm_role_change": True}],
+                },
+            )
+            assert client.get(current).json()["tenures"][0]["explicit_principal_name"] == expected
 
 
 def test_bound_organization_and_existing_role_require_an_explicit_choice(instance, offline):

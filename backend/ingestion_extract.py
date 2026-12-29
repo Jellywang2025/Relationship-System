@@ -15,8 +15,14 @@ from backend.settings import RuntimeSettings
 Evidence = Annotated[str, Field(min_length=1, max_length=1800)]
 OPEN_END = {"至今", "迄今", "现在", "目前"}
 DATE = re.compile(r"(?<!\d)([12]\d{3})(?:\s*[年./-]\s*(\d{1,2})(?:月|(?!\d)))?(?!\d)")
-ACTIVITY_BREAK = re.compile(r"[。；;\n]|[,，](?=\s*[12]\d{3}(?:年|[./-]))")
-SUCCESSION = re.compile(r"后来担任|后(?:改|调|转|升)?任|随后任|继而任|继任|改任|调任|转任|升任")
+YEAR_MARK = r"[12]\d{3}(?:\s*年|[./-])"
+LATER = r"(?:其后|后来|随后|此后|之后|以后|继而|接着|然后|后|再|又|并)"
+ACTIVITY_BREAK = re.compile(rf"[。；;\n]|[,，](?=\s*(?:{LATER}|于|自|从|在|至|到)*\s*{YEAR_MARK})")
+SUCCESSION = re.compile(
+    rf"{LATER}(?:于|自|从)?\s*(?={YEAR_MARK})"
+    rf"|{LATER}(?:改任|调任|转任|升任|出任|担任|就任|任职|任)"
+    r"|继任|接任|改任|调任|转任|升任|晋升为"
+)
 PROMPT = """从用户提供的公开中文履历逐条摘录事实，只返回 JSON。
 每个任职或学习活动一条，连续升迁与同期不同职务分别记录；同一条可引用足够长的原句。
 source_quote 和日期、单位、职务、借调或学习动作须取自原文，保留简称与历史地名。
@@ -107,7 +113,7 @@ def activity_fragments(quote: str, org: str | None, title: str) -> list[str]:
         offset = 0
         for action in SUCCESSION.finditer(sentence):
             earlier = sentence[offset : action.start()]
-            if "任" in earlier or "就职" in earlier:
+            if "任" in earlier or "就职" in earlier or "工作" in earlier:
                 fragments.append(earlier)
                 offset = action.start()
         fragments.append(sentence[offset:])

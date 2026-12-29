@@ -310,7 +310,10 @@ def wiki_link_title(value: object) -> TypeGuard[str]:
 
 
 def hint_score(hint: str | None, *fields: object) -> int:
-    terms = re.split(r"[\s,，、/；;]+", (hint or "").casefold())
+    terms = [
+        re.sub(r"^([12]\d{3})年(?:生|出生)?$", r"\1", term)
+        for term in re.split(r"[\s,，、/；;]+", (hint or "").casefold())
+    ]
     evidence = " ".join(str(field) for field in fields if field is not None).casefold()
     return sum(term in evidence for term in terms if term)
 

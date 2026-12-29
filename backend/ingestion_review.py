@@ -205,7 +205,7 @@ def tenure_change(
     role_changed = consider_role and (
         row.role_type != previous["role_type"]
         or (
-            row.explicit_principal_name is not None
+            "explicit_principal_name" in row.model_fields_set
             and row.explicit_principal_name != previous["explicit_principal_name"]
         )
     )
@@ -399,7 +399,7 @@ def approve(conn: sqlite3.Connection, task: dict, source: dict, data: Commit) ->
                 update["org_node_id"] = row.org_node_id
             if row.confirm_role_change:
                 update["role_type"] = row.role_type
-                if row.explicit_principal_name is not None:
+                if "explicit_principal_name" in row.model_fields_set:
                     update["explicit_principal_name"] = row.explicit_principal_name
             facts.append(update)
         else:
