@@ -106,9 +106,21 @@ def affected_officials(conn: sqlite3.Connection, seeds: set[str]) -> set[str]:
     rows = conn.execute(
         SCOPE
         + """
+        , schools(name) AS (
+            SELECT name FROM org_nodes
+            WHERE id IN (SELECT id FROM scope) AND (node_type='school' OR org_category='training')
+            UNION SELECT alias_name FROM org_aliases JOIN org_nodes ON org_node_id=org_nodes.id
+            WHERE org_node_id IN (SELECT id FROM scope)
+              AND (node_type='school' OR org_category='training')
+        )
         SELECT official_id FROM tenures WHERE org_node_id IN (SELECT id FROM scope)
         UNION SELECT id FROM officials WHERE hometown_region_id IN (SELECT id FROM scope)
         UNION SELECT official_id FROM tenure_groups WHERE primary_region_id IN (SELECT id FROM scope)
+        UNION SELECT official_id FROM tenures
+            WHERE record_kind='education' AND raw_org_name IN (SELECT name FROM schools)
+        UNION SELECT id FROM officials WHERE EXISTS (
+            SELECT 1 FROM json_each(education_json) WHERE json_extract(value,'$.school') IN schools
+        )
         """,
         {"scope_ids": json.dumps(sorted(seeds))},
     )

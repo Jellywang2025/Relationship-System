@@ -24,6 +24,7 @@ from backend.records_models import (
     normalize_short_name,
     now,
 )
+from backend.relations_tenure import preview_groups, rank_suggestion
 
 STATUS_WORDS = {
     "active": ("现任", "至今", "目前任"),
@@ -123,8 +124,8 @@ def org_choices(conn: sqlite3.Connection, raw_name: str | None) -> tuple[dict | 
     register_short_name(conn)
     exact = conn.execute(
         """
-        SELECT id, name FROM org_nodes WHERE short_name(name)=?
-        UNION SELECT o.id, o.name FROM org_aliases a JOIN org_nodes o ON o.id=a.org_node_id
+        SELECT id, name, admin_level FROM org_nodes WHERE short_name(name)=?
+        UNION SELECT o.id, o.name, o.admin_level FROM org_aliases a JOIN org_nodes o ON o.id=a.org_node_id
           WHERE short_name(a.alias_name)=?
         ORDER BY name, id
         """,
@@ -252,12 +253,16 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
     )
     people = matches(conn, profile.name, task, source)
     suggested_target = target or task["target_official_id"]
+    reference = conn.execute("SELECT rank_reference FROM settings WHERE id=1").fetchone()[0]
     rows = []
     for extracted in draft.tenures:
         row = proposal(extracted)
         exact, choices = org_choices(conn, row.raw_org_name)
         if exact:
             row.org_node_id = exact["id"]
+        row.rank_level = rank_suggestion(
+            row.model_dump(), exact, reference, action=extracted.action
+        )
         principal = extracted.principal
         supported_principal = (
             principal
@@ -286,6 +291,7 @@ def preview(conn: sqlite3.Connection, task: dict, source: dict, target: str | No
                 "action": extracted.action,
             }
         )
+    preview_groups(rows)
     return {
         "official": {"name": profile.name, "birth_ym": birth, "current_status": status},
         "status_candidate": profile.status if profile.status != "unknown" and not status else None,

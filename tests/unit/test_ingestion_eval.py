@@ -28,9 +28,26 @@ def test_gold_offline_replay_uses_original_denominators():
     assert result["final"]["dates"] == {"correct": 62, "total": 62, "rate": 1}
     assert result["final"]["split"] == {"correct": 31, "total": 31, "rate": 1}
     assert result["final"]["unsupported_rows"] == 0
-    assert result["final"]["groups"]["status"] == "not-run"
+    assert result["final"]["groups"] == {"correct": 27, "total": 27, "rate": 1}
+    assert result["final"]["ranks"]["total"] == 27
     assert result["requests"] == 20
     assert result["ac11"] == "not-run"
+
+
+def test_api_eval_stops_after_first_service_error_and_keeps_full_denominators():
+    cases = json.loads(GOLD_FILE.read_text(encoding="utf-8"))
+    with patch.object(httpx.HTTPTransport, "handle_request", return_value=httpx.Response(429)):
+        result = evaluate(
+            cases,
+            RuntimeSettings(llm_base_url=SYNTHETIC_ENDPOINT, llm_model="offline"),
+            MeteredPace(0),
+            "api",
+        )
+    assert result["requests"] == 1
+    assert result["stop_reason"] == "模型接口返回 HTTP 429"
+    assert result["final"]["ranks"] == {"correct": 0, "total": 27, "rate": 0}
+    assert result["final"]["groups"] == {"correct": 0, "total": 27, "rate": 0}
+    assert result["ac11"] == "fail"
 
 
 def test_retry_and_rejection_leave_denominators_fixed_and_never_echo_bad_output():

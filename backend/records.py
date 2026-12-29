@@ -1,8 +1,7 @@
 """审核写入和派生触发共用入口，调用方拥有事务。"""
 
+import json
 import sqlite3
-from importlib import import_module
-from typing import Protocol, cast
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -21,70 +20,35 @@ from backend.records_models import (
     now,
     parse,
 )
+from backend.relations import recompute
 
 TENURE_FLAGS = ("is_current", "is_concurrent", "is_acting", "is_manually_edited")
 
 
-class RelationEngine(Protocol):
-    def recompute(self, conn: sqlite3.Connection, official_ids: set[str]) -> None: ...
-
-
 def facts_changed(conn: sqlite3.Connection, official_ids: set[str]) -> None:
-    if not official_ids:
-        return
-    for identifier in official_ids:
-        refresh_groups(conn, identifier)
-    try:
-        engine = cast(RelationEngine, import_module("backend.relations"))
-    except ModuleNotFoundError as exc:
-        if exc.name != "backend.relations":
-            raise
-    else:
-        engine.recompute(conn, official_ids)
-
-
-def refresh_groups(conn: sqlite3.Connection, official_id: str) -> None:
-    conn.execute(
-        """
-        DELETE FROM tenure_groups WHERE official_id=? AND is_manual=1
-        AND NOT EXISTS(SELECT 1 FROM tenures WHERE tenure_group_id=tenure_groups.id)
-        """,
-        (official_id,),
-    )
-    conn.execute(
-        """
-        UPDATE tenure_groups AS g SET (start_ym,end_ym,is_current,max_rank_level,primary_region_id)=(
-            SELECT min(t.start_ym),
-               CASE WHEN count(t.end_ym)=count(*) THEN max(t.end_ym) END,
-               max(t.is_current),
-               coalesce(
-                 CASE WHEN count(CASE WHEN t.record_kind='employment' THEN 1 END)>0
-                      THEN coalesce(g.rank_override, max(CASE WHEN t.record_kind='employment' THEN t.rank_level END))
-                 END, 0
-               ),
-               CASE WHEN count(DISTINCT coalesce(n.region_id,
-                   CASE WHEN n.node_type='region' THEN n.id END))=1
-               THEN min(coalesce(n.region_id, CASE WHEN n.node_type='region' THEN n.id END)) END
-            FROM tenures t LEFT JOIN org_nodes n ON n.id=t.org_node_id
-            WHERE t.tenure_group_id=g.id
-        ) WHERE g.official_id=? AND g.is_manual=1
-        """,
-        (official_id,),
-    )
-    conn.execute(
-        """
-        UPDATE officials SET highest_rank_level=coalesce((
-            SELECT max(coalesce(g.max_rank_level, t.rank_level))
-            FROM tenures t LEFT JOIN tenure_groups g ON t.tenure_group_id=g.id
-            WHERE t.official_id=? AND t.record_kind='employment'
-        ),0) WHERE id=?
-        """,
-        (official_id, official_id),
-    )
+    recompute(conn, official_ids)
 
 
 def official_row(conn: sqlite3.Connection, identifier: str) -> dict:
     return wire(one(conn, "SELECT * FROM officials WHERE id=?", (identifier,), "人物档案不存在"))
+
+
+def same_name_profiles(conn: sqlite3.Connection, *profiles: dict) -> set[str]:
+    names = {
+        name for profile in profiles for name in (profile["name"], *profile.get("aliases", ()))
+    }
+    return {
+        row[0]
+        for row in conn.execute(
+            """
+            WITH names AS (SELECT value FROM json_each(?))
+            SELECT id FROM officials WHERE name IN names OR EXISTS (
+                SELECT 1 FROM json_each(officials.aliases_json) WHERE value IN names
+            )
+            """,
+            (json.dumps(sorted(names), ensure_ascii=False),),
+        )
+    }
 
 
 def region_ref(conn: sqlite3.Connection, region_id: str | None) -> None:
@@ -171,6 +135,7 @@ def write_research(
 
 def tenure_wire(row: sqlite3.Row | dict) -> dict:
     data = dict(row)
+    data.pop("group_split", None)
     data.update({key: bool(data[key]) for key in TENURE_FLAGS})
     return data
 
@@ -248,6 +213,12 @@ def write_tenure(
         else "unknown",
         is_manually_edited=manual or bool(existing and existing["is_manually_edited"]),
     )
+    if "tenure_group_id" in changes:
+        if data.tenure_group_id:
+            conn.execute("UPDATE tenure_groups SET is_manual=1 WHERE id=?", (data.tenure_group_id,))
+            values["group_split"] = False
+        elif existing and existing["tenure_group_id"]:
+            values["group_split"] = True
     save(conn, "tenures", identifier, values, update=existing is not None)
 
 
@@ -358,5 +329,12 @@ def apply_facts(conn: sqlite3.Connection, *, official_id: str | None, facts: dic
             if quote not in document["raw_text"]:
                 raise HTTPException(422, "原文摘录与指定来源不匹配")
         write_tenure(conn, identifier, tenure_id or new_id(), payload, existing=previous)
-    facts_changed(conn, {identifier})
+    affected = {identifier}
+    if public or existing is None:
+        affected.update(
+            same_name_profiles(
+                conn, official_row(conn, identifier), *([existing] if existing else [])
+            )
+        )
+    facts_changed(conn, affected)
     return identifier

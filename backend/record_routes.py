@@ -8,6 +8,7 @@ from backend.records import (
     append_source,
     facts_changed,
     official_row,
+    same_name_profiles,
     tenure_row,
     tenure_wire,
     write_profile,
@@ -83,7 +84,7 @@ def create_official(request: Request, payload: dict):
         write_profile(conn, identifier, public)
         if private:
             write_research(conn, identifier, private)
-        facts_changed(conn, {identifier})
+        facts_changed(conn, same_name_profiles(conn, official_row(conn, identifier)))
         return detail(conn, identifier)
 
 
@@ -103,7 +104,12 @@ def change_official(request: Request, identifier: str, payload: dict):
         check_edit(previous, public, expected_profile, set(OfficialInput.model_fields))
         if public:
             write_profile(conn, identifier, public, existing=previous)
-            facts_changed(conn, {identifier})
+            if public.keys() & {"name", "aliases"}:
+                facts_changed(
+                    conn, same_name_profiles(conn, previous, official_row(conn, identifier))
+                )
+            else:
+                facts_changed(conn, {identifier})
         if private:
             write_research(conn, identifier, private, expected=expected)
         return detail(conn, identifier)
@@ -127,19 +133,9 @@ def add_topic(request: Request, identifier: str, body: dict[str, ShortName]):
 @router.delete("/officials/{identifier}", status_code=204)
 def remove_official(request: Request, identifier: str):
     with write_db(request) as conn:
-        official_row(conn, identifier)
-        related = {
-            row[0]
-            for row in conn.execute(
-                """
-            SELECT official_b_id FROM manual_relations WHERE official_a_id=?
-            UNION SELECT official_a_id FROM manual_relations WHERE official_b_id=?
-            """,
-                (identifier, identifier),
-            )
-        }
+        related = same_name_profiles(conn, official_row(conn, identifier))
         delete(conn, "officials", identifier)
-        facts_changed(conn, related | {identifier})
+        facts_changed(conn, related)
     return Response(status_code=204)
 
 
@@ -222,9 +218,12 @@ def write_group(
         },
         update=update,
     )
-    conn.execute("UPDATE tenures SET tenure_group_id=NULL WHERE tenure_group_id=?", (group_id,))
+    conn.execute(
+        "UPDATE tenures SET tenure_group_id=NULL, group_split=1 WHERE tenure_group_id=?",
+        (group_id,),
+    )
     conn.executemany(
-        "UPDATE tenures SET tenure_group_id=? WHERE official_id=? AND id=?",
+        "UPDATE tenures SET tenure_group_id=?, group_split=0 WHERE official_id=? AND id=?",
         [(group_id, identifier, tenure_id) for tenure_id in ids],
     )
     facts_changed(conn, {identifier})
@@ -265,6 +264,7 @@ def change_group(request: Request, identifier: str, group_id: str, changes: dict
 def remove_group(request: Request, identifier: str, group_id: str):
     with write_db(request) as conn:
         group_row(conn, identifier, group_id)
+        conn.execute("UPDATE tenures SET group_split=1 WHERE tenure_group_id=?", (group_id,))
         delete(conn, "tenure_groups", group_id)
         facts_changed(conn, {identifier})
     return Response(status_code=204)
@@ -407,7 +407,6 @@ def write_relation(
         )
     except sqlite3.IntegrityError:
         raise HTTPException(409, "该人物对已存在同类型人工关系") from None
-    facts_changed(conn, affected)
     return relation_row(conn, identifier)
 
 
@@ -449,7 +448,5 @@ def change_relation(request: Request, identifier: str, changes: dict):
 @router.delete("/manual-relations/{identifier}", status_code=204)
 def remove_relation(request: Request, identifier: str):
     with write_db(request) as conn:
-        previous = relation_row(conn, identifier)
         delete(conn, "manual_relations", identifier)
-        facts_changed(conn, {previous["official_a_id"], previous["official_b_id"]})
     return Response(status_code=204)

@@ -25,6 +25,7 @@ from backend.db import (
     migration_files,
     read_db,
 )
+from backend.relations import recompute
 from backend.settings import read_runtime_settings
 
 MAX_BACKUP_BYTES = 256 * 1024 * 1024
@@ -68,7 +69,7 @@ def _check_database(conn: sqlite3.Connection, version: int) -> None:
         raise DatabaseError("备份管理员凭据不兼容") from None
 
 
-def _prepare(db: Database, upload: BinaryIO, path: Path) -> int:
+def _prepare(db: Database, upload: BinaryIO, path: Path, *, restore: bool = False) -> int:
     upload.seek(0, 2)
     size = upload.tell()
     if size > MAX_BACKUP_BYTES:
@@ -94,6 +95,10 @@ def _prepare(db: Database, upload: BinaryIO, path: Path) -> int:
             read_runtime_settings(conn)
         # 会话属于当前运行中的实例，不能从历史副本复活。
         conn.execute("DELETE FROM sessions")
+        if restore:
+            conn.execute("BEGIN IMMEDIATE")
+            recompute(conn, set(), force=True)
+            conn.commit()
     return len(migrations)
 
 
@@ -102,7 +107,7 @@ def _handle_upload(request: Request, upload: BinaryIO, restore: bool):
     with tempfile.TemporaryDirectory(prefix="relationship-restore-") as directory:
         path = Path(directory).resolve() / "snapshot.sqlite"
         try:
-            version = _prepare(db, upload, path)
+            version = _prepare(db, upload, path, restore=restore)
         except DatabaseError as exc:
             raise HTTPException(400, str(exc)) from None
         except (RuntimeError, UnicodeError):

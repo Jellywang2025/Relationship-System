@@ -7,6 +7,7 @@ from getpass import GetPassWarning, getpass
 from backend import auth, settings
 from backend.config import Config
 from backend.db import Database, migrate
+from backend.relations import recompute
 
 
 def initialize_store(database: Database, config: Config) -> None:
@@ -17,6 +18,7 @@ def initialize_store(database: Database, config: Config) -> None:
     with database.write() as conn:
         auth.initialize_admin(conn, config)
         settings.initialize_settings(conn)
+        recompute(conn, set())
 
 
 def main() -> None:

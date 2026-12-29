@@ -3,7 +3,7 @@
 import argparse
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -13,6 +13,7 @@ import httpx
 from backend.ingestion_extract import Extraction, extract, proposal, ungrounded
 from backend.ingestion_sources import CollectionError, Pace
 from backend.outbound import OutboundURLRejected, validate_outbound_url
+from backend.relations_tenure import preview_groups, rank_suggestion
 from backend.settings import RuntimeSettings
 
 GOLD_FILE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "ingestion_gold.json"
@@ -34,9 +35,13 @@ class Score:
     split: int = 0
     unsupported: int = 0
     evidence_mismatches: int = 0
+    groups: int = 0
+    ranks: int = 0
 
 
-def measure(case: dict, observed: Extraction | None, accepted: Extraction | None) -> Score:
+def measure(
+    case: dict, observed: Extraction | None, accepted: Extraction | None, reference: str
+) -> Score:
     """评分以独立人工标注为准。未通过闸门、漏抽或拒收都保留在原分母。"""
     gold = case["rows"]
     score = Score(schema=int(observed is not None))
@@ -55,24 +60,45 @@ def measure(case: dict, observed: Extraction | None, accepted: Extraction | None
             score.evidence_mismatches += 1
         else:
             seen.add(keys[0])
-    unmatched = list(accepted.tenures) if accepted else []
-    for expected in gold:
+    accepted_rows = list(accepted.tenures) if accepted else []
+    proposals = [proposal(row).model_dump() for row in accepted_rows]
+    for row, predicted in zip(accepted_rows, proposals, strict=True):
+        predicted["rank_level"] = rank_suggestion(predicted, None, reference, action=row.action)
+    preview_groups(proposals)
+    unmatched = list(enumerate(accepted_rows))
+    aligned = {}
+    for gold_index, expected in enumerate(gold):
         peers = [
-            row
-            for row in unmatched
+            (index, row)
+            for index, row in unmatched
             if (row.raw_org_name, row.title, row.record_kind)
             == (expected["org"], expected["title"], expected["kind"])
         ]
         if not peers:
             continue
-        row = min(peers, key=lambda item: item.start_text != expected["start"])
-        unmatched.remove(row)
-        dates = proposal(row)
+        index, row = min(peers, key=lambda item: item[1].start_text != expected["start"])
+        unmatched.remove((index, row))
+        dates = proposals[index]
+        aligned[index] = gold_index
         score.split += 1
-        score.dates += int(dates.start_ym == expected["start_ym"])
+        score.dates += int(dates["start_ym"] == expected["start_ym"])
         score.dates += int(
-            (dates.end_ym, dates.is_current) == (expected["end_ym"], expected["current"])
+            (dates["end_ym"], dates["is_current"]) == (expected["end_ym"], expected["current"])
         )
+    for index, gold_index in aligned.items():
+        expected = gold[gold_index]
+        if expected["kind"] != "employment":
+            continue
+        group = proposals[index].get("group_preview")
+        if not group:
+            continue
+        expected_members = {
+            i
+            for i, entry in enumerate(gold)
+            if entry["kind"] == "employment" and entry["group"] == expected["group"]
+        }
+        score.groups += int({aligned.get(member) for member in group["rows"]} == expected_members)
+        score.ranks += int(group["max_rank_level"] == expected["rank"])
     return score
 
 
@@ -128,10 +154,36 @@ def offline_reply(cases: list[dict]):
     return send
 
 
+def safe_prediction(draft: Extraction | None, source: str) -> dict | None:
+    """只保留合成原文内的文本和评测所需枚举，原文外字符串统一脱敏。"""
+    if draft is None:
+        return None
+    data = draft.model_dump()
+    for record in [data["official"], *data["tenures"]]:
+        for key, value in record.items():
+            if (
+                isinstance(value, str)
+                and key not in {"status", "record_kind", "role_type"}
+                and value not in source
+            ):
+                record[key] = "〔未定位到原文〕"
+    return data
+
+
+def first_accepted(draft: Extraction | None, source: str) -> Extraction | None:
+    if (
+        draft is not None
+        and draft.official.name_quote in source
+        and draft.official.name in draft.official.name_quote
+        and not any(ungrounded(row, source) for row in draft.tenures)
+    ):
+        return draft
+    return None
+
+
 def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mode: str) -> dict:
-    rows = sum(len(case["rows"]) for case in cases)
-    employments = sum(row["kind"] == "employment" for case in cases for row in case["rows"])
-    samples = []
+    predictions = {}
+    stop_reason = None
     for case in cases:
         observed = {}
         accepted = None
@@ -140,27 +192,59 @@ def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mo
         try:
             result = extract(settings, case["source"], pace, observe=observed.__setitem__)
             accepted, error = result.draft, result.error
-        except (httpx.HTTPError, CollectionError, OutboundURLRejected):
-            error = "模型请求失败或配置无法使用"
-        first = observed.get(1)
-        first_gated = (
-            first
-            if first is not None
-            and first.official.name_quote in case["source"]
-            and (
-                first.official.name in first.official.name_quote
-                and not any(ungrounded(row, case["source"]) for row in first.tenures)
+        except (httpx.HTTPError, CollectionError, OutboundURLRejected) as exc:
+            error = (
+                str(exc)
+                if isinstance(exc, CollectionError) and str(exc).startswith("模型接口返回 HTTP ")
+                else "模型请求失败或配置无法使用"
             )
-            else None
-        )
-        final = observed.get(pace.requests - before)
+            if mode == "api":
+                stop_reason = error
+        count = pace.requests - before
+        predictions[case["id"]] = {
+            "requests": count,
+            "error": error,
+            "first": safe_prediction(observed.get(1), case["source"]),
+            "final": safe_prediction(observed.get(count), case["source"]),
+            "accepted": accepted is not None,
+        }
+        if stop_reason:
+            break
+    return score_predictions(
+        cases,
+        settings,
+        mode,
+        predictions,
+        stop_reason=stop_reason,
+        requests=pace.requests,
+    )
+
+
+def score_predictions(
+    cases: list[dict],
+    settings: RuntimeSettings,
+    mode: str,
+    predictions: dict,
+    *,
+    stop_reason: str | None,
+    requests: int,
+) -> dict:
+    rows = sum(len(case["rows"]) for case in cases)
+    employments = sum(row["kind"] == "employment" for case in cases for row in case["rows"])
+    samples = []
+    for case in cases:
+        stored = predictions.get(case["id"], {})
+        first = Extraction.model_validate(stored["first"]) if stored.get("first") else None
+        final = Extraction.model_validate(stored["final"]) if stored.get("final") else None
+        first_gated = first_accepted(first, case["source"])
+        accepted = first_accepted(final, case["source"]) if stored.get("accepted") else None
         samples.append(
             {
                 "id": case["id"],
-                "requests": pace.requests - before,
-                "error": error,
-                "first": vars(measure(case, first, first_gated)),
-                "final": vars(measure(case, final, accepted)),
+                "requests": stored.get("requests", 0) if mode != "replay" else 0,
+                "error": stored.get("error") if stored else "未执行",
+                "first": vars(measure(case, first, first_gated, settings.rank_reference)),
+                "final": vars(measure(case, final, accepted, settings.rank_reference)),
             }
         )
 
@@ -179,8 +263,8 @@ def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mo
             "split": ratio("split", rows),
             "evidence_mismatches": numerator["evidence_mismatches"],
             "unsupported_rows": numerator["unsupported"],
-            "groups": {"status": "not-run", "total": employments},
-            "ranks": {"status": "not-run", "total": employments},
+            "groups": ratio("groups", employments),
+            "ranks": ratio("ranks", employments),
         }
 
     final = totals("final")
@@ -191,15 +275,20 @@ def evaluate(cases: list[dict], settings: RuntimeSettings, pace: MeteredPace, mo
         and final["unsupported_rows"] == 0
         and final["evidence_mismatches"] == 0
     )
+    derived = final["groups"]["rate"] >= 0.9 and final["ranks"]["rate"] >= 0.9
+    fully_passed = passed and derived and not stop_reason
     return {
         "mode": mode,
         "model": settings.llm_model,
-        "requests": pace.requests,
+        "requests": requests,
+        "stop_reason": stop_reason,
+        "predictions": predictions,
         "samples": samples,
         "first": totals("first"),
         "final": final,
         "extraction_gate": "pass" if passed else "fail",
-        "ac11": "not-run" if passed else "fail",
+        "derivation_gate": "pass" if derived else "fail",
+        "ac11": ("pass" if fully_passed else "fail") if mode == "api" else "not-run",
     }
 
 
@@ -223,25 +312,56 @@ def api_settings() -> RuntimeSettings:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="履历抽取黄金评测")
-    parser.add_argument("--mode", choices=("offline", "api"), default="offline")
+    parser.add_argument("--mode", choices=("offline", "api", "replay"), default="offline")
     parser.add_argument("--confirm-approved-model", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--predictions", type=Path, help="用已有评测报告离线复算")
+    parser.add_argument(
+        "--rank-reference", type=Path, help="可选的已核对定级表，与审核使用相同格式"
+    )
     args = parser.parse_args()
     cases = json.loads(GOLD_FILE.read_text(encoding="utf-8"))
+    reference = (
+        args.rank_reference.read_text(encoding="utf-8")
+        if args.rank_reference
+        else RuntimeSettings().rank_reference
+    )
     if args.mode == "offline":
         settings = RuntimeSettings(llm_base_url=SYNTHETIC_ENDPOINT, llm_model="offline-gold-replay")
         with patch.object(httpx.HTTPTransport, "handle_request", offline_reply(cases)):
-            report = evaluate(cases, settings, MeteredPace(0), "offline")
+            report = evaluate(
+                cases, replace(settings, rank_reference=reference), MeteredPace(0), "offline"
+            )
+    elif args.mode == "replay":
+        if not args.predictions:
+            parser.error("离线复算需要 --predictions 指定已有评测报告")
+        prior = json.loads(args.predictions.read_text(encoding="utf-8"))
+        report = score_predictions(
+            cases,
+            RuntimeSettings(llm_model=prior["model"], rank_reference=reference),
+            "replay",
+            prior["predictions"],
+            stop_reason=prior["stop_reason"],
+            requests=0,
+        )
+        report["origin_requests"] = prior.get("origin_requests", prior["requests"])
     else:
         if not args.confirm_approved_model:
             parser.error("真实测评须显式确认使用已获批的非 DeepSeek 模型")
-        report = evaluate(cases, api_settings(), MeteredPace(1.5), "api")
+        report = evaluate(
+            cases, replace(api_settings(), rank_reference=reference), MeteredPace(1.5), "api"
+        )
     result = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         args.output.write_text(result + "\n", encoding="utf-8")
     else:
         print(result)
-    return int(report["extraction_gate"] != "pass")
+    gates = (
+        ("extraction_gate", "derivation_gate", "ac11")
+        if args.mode == "api"
+        else ("extraction_gate", "derivation_gate")
+    )
+    return int(any(report[gate] != "pass" for gate in gates))
 
 
 if __name__ == "__main__":

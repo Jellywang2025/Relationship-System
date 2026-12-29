@@ -162,7 +162,8 @@ def create_org(request: Request, data: OrgInput):
     with write_db(request) as conn:
         identifier = new_id()
         write_org(conn, identifier, data, update=False)
-        facts_changed(conn, affected_officials(conn, lineage_seeds(conn, data.lineage_group_id)))
+        seeds = lineage_seeds(conn, data.lineage_group_id) | {identifier}
+        facts_changed(conn, affected_officials(conn, seeds))
         return org_row(conn, identifier)
 
 
@@ -187,8 +188,9 @@ def remove_org(request: Request, identifier: str):
     with write_db(request) as conn:
         org = org_row(conn, identifier)
         seeds = lineage_seeds(conn, org["lineage_group_id"])
+        affected = affected_officials(conn, seeds | {identifier})
         delete(conn, "org_nodes", identifier)
-        facts_changed(conn, affected_officials(conn, seeds))
+        facts_changed(conn, affected | affected_officials(conn, seeds))
     return Response(status_code=204)
 
 

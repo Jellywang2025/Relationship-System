@@ -84,6 +84,48 @@ def setup_model(client):
     assert response.is_success, response.text
 
 
+def test_audit_preview_and_confirmed_tenures_use_the_same_derived_rank(instance, offline):
+    source = "沈汐如。2019年1月至2020年12月任合成事务局局长、兼任合成协调处主任。"
+    draft = {
+        "official": {"name": "沈汐如", "name_quote": "沈汐如"},
+        "tenures": [
+            {
+                "raw_org_name": org,
+                "title": title,
+                "start_text": "2019年1月",
+                "end_text": "2020年12月",
+                "source_quote": source.split("。", 1)[1],
+                "is_concurrent": index == 1,
+            }
+            for index, (org, title) in enumerate((("合成事务局", "局长"), ("合成协调处", "主任")))
+        ],
+    }
+    offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        reference = json.dumps({"合成事务局": {"局长": 7}, "合成协调处": {"主任": 4}})
+        assert client.patch("/api/settings", json={"rank_reference": reference}).is_success
+        task = post(client, TASKS, {"input_raw_text": source})
+        assert process_next(client.app)
+        ready = details(client, task)
+        preview = ready["draft"]["tenures"]
+        assert [row["rank_level"] for row in preview] == [7, 4]
+        assert [row["group_preview"] for row in preview] == [
+            {"rows": [0, 1], "max_rank_level": 7},
+            {"rows": [0, 1], "max_rank_level": 7},
+        ]
+        result = post(
+            client,
+            TASKS + "/" + task["id"] + "/commit",
+            {"revision": ready["revision"], "decision": "new"},
+        )
+        detail = client.get("/api/officials/" + result["official_id"]).json()
+        assert detail["highest_rank_level"] == 7
+        assert len(detail["tenure_groups"]) == 1
+        assert detail["tenure_groups"][0]["max_rank_level"] == 7
+
+
 @pytest.mark.parametrize("signal", [403, 412, 429, "redirect", "item-verification", "html"])
 def test_baike_risk_transitions_to_paste_without_retry(instance, offline, signal):
     def handler(request):

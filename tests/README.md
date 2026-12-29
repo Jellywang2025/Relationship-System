@@ -16,6 +16,12 @@ Spec 写定验收条件和关键用例。Antigravity 父会话通过 [Orca 编�
 
 `uv run --locked python -m scripts.evaluate_ingestion --mode offline` 用固定合成响应走正式抽取与原文闸门。金标固定为 20 份、31 条活动、62 个日期端点，其中 27 条任职计入归并与定级分母。未知端点和明确至今分别计分，拒收或漏抽保留在原分母。CI 在 pytest 中回放成功及拒收。真实模型质量与人工抽检单列。
 
-指定非 DeepSeek 模型获批后，按该次评测设置 `INGESTION_EVAL_BASE_URL`、`INGESTION_EVAL_MODEL` 和可选的 `INGESTION_EVAL_API_KEY`，运行 `uv run --locked python -m scripts.evaluate_ingestion --mode api --confirm-approved-model --output <评测路径>`。模型只接收合成原文和模板。报告分别列出首轮、最多一次纠错后的结果及请求数，抽取门槛未达标退出 1。正式任期组归并和定级使用关系切片的确定性计算入口联验，接入前报告为 `not-run`。
+指定非 DeepSeek 模型获批后，按该次评测设置 `INGESTION_EVAL_BASE_URL`、`INGESTION_EVAL_MODEL` 和可选的 `INGESTION_EVAL_API_KEY`，运行 `uv run --locked python -m scripts.evaluate_ingestion --mode api --confirm-approved-model --output <评测路径>`。模型只接收合成原文和模板。报告列出首轮、最多一次纠错后的各项结果、脱敏预测及请求数。服务错误后停止后续真实请求，未执行样本保留在固定分母。任何适用门槛未达标，命令退出 1。
+
+任期组与级别评分复用审核台的确定性派生。可用 `--rank-reference <核准定级表>` 提供与审核设置相同格式的参考表。JSON 格式按标准机构名和完整职务名索引 0–11 档整数，例如 `{"合成机构":{"合成职务":4}}`。默认参考缺少足够事实时标 0，仍按冻结金标计分。定级表由已核对的机构及职务资料编制。离线复算使用 `--mode replay --predictions <已有评测报告> --output <新报告>`，回放和复算均标记正式 AC-11 为 `not-run`。
 
 浏览器测试的维护者可用 `APP_E2E_SCREENSHOT_DIR` 指定核对台截图目录。内部 Playwright 服务保留生产队列与落库路径，合成模型仅接管最后一层 HTTP 传输。
+
+## 常驻态性能
+
+`bash scripts/check.sh performance <新统计文件>` 在干净提交上启动独立 Linux Compose 实例，核验 2 vCPU、4 GiB 限额，填入固定种子的 1,000 人和 10,000 条任职。全局检索、时光机、增量写入、两跳与三跳路径每组分别记录 5 次预热及 100 次有效请求。增量按完整写入回执计时，随后读回边验证更新后的职务与重合区间。路径逐跳核对人物、关系类型及证据。

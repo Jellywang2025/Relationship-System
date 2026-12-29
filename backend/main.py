@@ -15,6 +15,7 @@ from backend import (
     record_orgs,
     record_queries,
     record_routes,
+    relations_routes,
     settings,
 )
 from backend.bootstrap import initialize_store
@@ -103,6 +104,7 @@ def create_app(*, run_ingestion: bool = False) -> FastAPI:
     app.include_router(record_routes.router)
     app.include_router(record_queries.router)
     app.include_router(ingestion_routes.router)
+    app.include_router(relations_routes.router)
 
     frontend = config.frontend_dir
     if (frontend / "index.html").is_file():

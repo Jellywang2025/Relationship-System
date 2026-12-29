@@ -18,6 +18,8 @@ OFFICES_PER_CITY = 5
 TENURES_PER_PERSON = 10
 WARMUPS = 5
 MEASUREMENTS = 100
+BRIDGES = [(offset, offset + 50) for offset in range(0, 50, 5)]
+PRINCIPALS = dict(BRIDGES)
 
 
 def identifier(kind: str, index: int) -> str:
@@ -65,6 +67,15 @@ def seed_database() -> None:
             )
             for employment in range(TENURES_PER_PERSON):
                 year = 2000 + employment * 2
+                principal = PRINCIPALS.get(index) if employment == TENURES_PER_PERSON - 1 else None
+                relation = {}
+                if principal is not None:
+                    principal_name = f"合成档案{principal:04}"
+                    relation = {
+                        "role_type": "secretary",
+                        "explicit_principal_name": principal_name,
+                        "source_quote": f"合成档案{index:04}曾任{principal_name}的秘书。",
+                    }
                 write_tenure(
                     conn,
                     person,
@@ -75,6 +86,7 @@ def seed_database() -> None:
                         "start_ym": year * 100 + 1,
                         "end_ym": (year + 1) * 100 + 12,
                         "rank_level": randomizer.randint(1, 11),
+                        **relation,
                     },
                 )
         facts_changed(conn, officials)
@@ -129,12 +141,82 @@ def timeline_input(index: int) -> tuple[str, set[str], int]:
     return "/api/timeline?" + params, expected, duration
 
 
-def run_queries(get: Callable[[str], bytes], output: Path, fixture: dict, limits: dict) -> None:
+def incremental_input(index: int) -> tuple[str, dict, int, str]:
+    person = (index * 53) % PEOPLE
+    tenure = identifier("tenure", person * TENURES_PER_PERSON)
+    title = f"合成校订职务{person:04}"
+    path = f"/api/officials/{identifier('official', person)}/tenures/{tenure}"
+    return path, {"title": title, "end_ym": 200111}, person, tenure
+
+
+def path_input(index: int, steps: int) -> tuple[str, list[str]]:
+    offset, bridge = divmod(index + WARMUPS, len(BRIDGES))
+    left, right = BRIDGES[bridge]
+    if steps == 2:
+        endpoints = (
+            [left + 100 * (offset + 1), left, right]
+            if offset < 9
+            else [left, right, right + 100 * (offset - 8)]
+        )
+    else:
+        endpoints = [
+            left + 100 * (offset % 9 + 1),
+            left,
+            right,
+            right + 100 * ((offset // 9 + bridge) % 9 + 1),
+        ]
+    if index % 2:
+        endpoints.reverse()
+    ids = [identifier("official", person) for person in endpoints]
+    query = urlencode({"from_id": ids[0], "to_id": ids[-1], "max_hops": steps})
+    return "/api/paths?" + query, ids
+
+
+def check_path(body: dict, expected: list[str]) -> int:
+    paths = body["paths"]
+    assert len(paths) == 1, "最短路径应唯一"
+    path = paths[0]
+    assert [row["id"] for row in path["nodes"]] == expected
+    assert len(path["edges"]) == len(expected) - 1
+    for edge, left, right in zip(path["edges"], expected[:-1], expected[1:], strict=True):
+        assert {edge["official_a_id"], edge["official_b_id"]} == {left, right}
+        assert edge["tier"] == 1 and edge["evidence"]
+        assert set(edge["matched_rules"]) == {row["rule"] for row in edge["evidence"]}
+    assert sum("SECRETARY_AIDE" in edge["matched_rules"] for edge in path["edges"]) == 1
+    return len(paths)
+
+
+def check_increment(
+    call: Callable[..., bytes], body: dict, patch: dict, person: int, tenure: str
+) -> int:
+    assert body["id"] == tenure and all(body[key] == value for key, value in patch.items())
+    official = identifier("official", person)
+    edges = json.loads(call(f"/api/officials/{official}/relations"))["items"]
+    colleagues = [edge for edge in edges if "CO_ORG_TEAM" in edge["matched_rules"]]
+    assert len(colleagues) == PEOPLE // ORG_COUNT - 1
+    for edge in colleagues:
+        side = "a" if edge["official_a_id"] == official else "b"
+        assert any(
+            item["rule"] == "CO_ORG_TEAM"
+            and item[f"official_{side}_tenure_id"] == tenure
+            and item[f"official_{side}_title"] == patch["title"]
+            and (item["start_ym"], item["end_ym"], item["overlap_months"]) == (200001, 200111, 23)
+            for item in edge["evidence"]
+        ), "增量响应后未读到按新事实重算的共事证据"
+    return len(colleagues)
+
+
+def run_queries(call: Callable[..., bytes], output: Path, fixture: dict, limits: dict) -> None:
     report: dict = {"fixture": fixture, "resources": limits, "scenarios": {}}
     failed = False
     try:
-        for scenario in ("search", "timeline"):
-            inputs = search_input if scenario == "search" else timeline_input
+        for scenario, gates in (
+            ("search", (200, 800)),
+            ("timeline", (200, 800)),
+            ("incremental", (500, 2000)),
+            ("path_2", (500, 1500)),
+            ("path_3", (500, 1500)),
+        ):
             samples: list[float] = []
             warmups: list[float] = []
             evidence: dict = {
@@ -145,31 +227,48 @@ def run_queries(get: Callable[[str], bytes], output: Path, fixture: dict, limits
             }
             report["scenarios"][scenario] = evidence
             for index in range(-WARMUPS, MEASUREMENTS):
-                request, expected, *extra = inputs(index)
+                if scenario == "incremental":
+                    request, patch, person, tenure = incremental_input(index)
+                    args = (request, "PATCH", patch)
+                elif scenario.startswith("path"):
+                    request, expected = path_input(index, int(scenario[-1]))
+                    args = (request,)
+                else:
+                    inputs = search_input if scenario == "search" else timeline_input
+                    request, expected, *extra = inputs(index)
+                    args = (request,)
                 started = time.perf_counter_ns()
-                body = get(request)
+                body = call(*args)
                 elapsed = (time.perf_counter_ns() - started) / 1_000_000
-                rows = json.loads(body)["items"]
-                if {row["id"] for row in rows} != expected or len(rows) != len(expected):
-                    raise AssertionError(f"{scenario} 样本 {index} 返回人物集合不正确")
-                if extra and any(
-                    row["overlap_months"] != extra[0] or not row["tenures"] for row in rows
-                ):
-                    raise AssertionError(f"{scenario} 样本 {index} 返回任期时长不正确")
+                payload = json.loads(body)
+                if scenario == "incremental":
+                    count = check_increment(call, payload, patch, person, tenure)
+                elif scenario.startswith("path"):
+                    count = check_path(payload, expected)
+                else:
+                    rows = payload["items"]
+                    if {row["id"] for row in rows} != expected or len(rows) != len(expected):
+                        raise AssertionError(f"{scenario} 样本 {index} 返回人物集合不正确")
+                    if extra and any(
+                        row["overlap_months"] != extra[0] or not row["tenures"] for row in rows
+                    ):
+                        raise AssertionError(f"{scenario} 样本 {index} 返回任期时长不正确")
+                    count = len(rows)
                 if index < 0:
                     warmups.append(elapsed)
-                    evidence["warmup_result_counts"].append(len(rows))
+                    evidence["warmup_result_counts"].append(count)
                 else:
                     samples.append(elapsed)
-                    evidence["result_counts"].append(len(rows))
+                    evidence["result_counts"].append(count)
             p95 = sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
             maximum = max(samples)
-            passed = p95 <= 200 and maximum <= 800
+            passed = p95 <= gates[0] and maximum <= gates[1]
             evidence.update(
                 count=len(samples),
                 p50_ms=statistics.median(samples),
                 p95_ms=p95,
                 max_ms=maximum,
+                thresholds_ms={"p95": gates[0], "max": gates[1]},
                 status="pass" if passed else "fail",
             )
             print(f"{scenario}: {len(samples)} 次，P95={p95:.3f} ms，最大={maximum:.3f} ms")

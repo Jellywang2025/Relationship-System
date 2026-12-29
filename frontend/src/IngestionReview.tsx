@@ -5,7 +5,7 @@ import {
   dateLabel, dateRange, profileStatuses, recordKinds, taskPath,
   type Detail, type Draft, type Organization, type Profile, type ReviewRow,
 } from "./ingestionApi";
-import { roles, useLoad, type Items } from "./recordUi";
+import { ranks, roles, useLoad, type Items } from "./recordUi";
 import { Feedback } from "./Workspace";
 
 type EditedRow = ReviewRow & {
@@ -40,6 +40,10 @@ function changeRow(row: EditedRow, change: Partial<EditedRow>): EditedRow {
   if (dateChanged || roleEvidenceFields.some((field) => row[field] !== updated[field])) {
     updated.confirm_role_change = false;
   }
+  if (dateChanged || row.rank_level !== updated.rank_level || row.group !== updated.group ||
+    row.is_concurrent !== updated.is_concurrent) updated.group_preview = undefined;
+  if (["record_kind", "raw_org_name", "org_node_id", "newOrg", "title", "source_quote",
+    "role_type", "is_acting"].some((field) => field in change)) updated.rank_level = 0;
   return updated;
 }
 
@@ -161,6 +165,10 @@ export function IngestionReview({ task, busy, next, submit }: {
   const orgs = useLoad<Items<Organization>>("/api/orgs");
   const organizations = orgs.data?.items ?? [];
   const groups = [...new Set(rows.map((row) => row.group).filter((group) => group !== undefined))];
+  const includesGroup = (row: EditedRow) => row.group_preview &&
+    row.group_preview.rows.length > 1 && row.group_preview.rows.every((key) =>
+      rows.some((member) => member.key === key && member.group_preview &&
+        (!target || diff[key]?.change === "added")));
   const taskId = task.id;
   const lookup = useLoad<Detail>(
     official.name.trim() && official.name !== draft?.official.name
@@ -336,7 +344,11 @@ export function IngestionReview({ task, busy, next, submit }: {
           <tbody>{rows.map((row) => <tr key={row.key}><td className="numeric">{dateRange(row)}</td>
             <td>{row.newOrg ?? organizations.find((org) => org.id === row.org_node_id)?.name ??
               row.org_exact?.name ?? row.raw_org_name}</td>
-            <td>{row.title}{row.action && <small>{row.action}</small>}</td>
+            <td>{row.title}{row.action && <small>{row.action}</small>}
+              {row.rank_level > 0 && <small>{ranks[row.rank_level]}</small>}
+              {includesGroup(row) && row.group_preview && <small>
+                同期任期 · {row.group_preview.rows.length} 项 · {ranks[row.group_preview.max_rank_level]}
+              </small>}</td>
             <td>{target ? stages[diff[row.key]?.change ?? ""] ?? "待核对" : "待入库"}</td>
           </tr>)}</tbody>
         </table></div>
