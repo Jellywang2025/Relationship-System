@@ -1,4 +1,5 @@
 import base64
+import json
 import secrets
 import sqlite3
 from contextlib import closing
@@ -12,7 +13,13 @@ def test_credentials_interoperate_and_use_independent_nonces(instance, monkeypat
     with instance.client() as client:
         assert instance.login(client).is_success
         saved = client.patch(
-            "/api/settings", json={"llm_api_key": secret, "proxy_password": secret}
+            "/api/settings",
+            json={
+                "llm_base_url": "https://model.example.test/v1",
+                "llm_api_key": secret,
+                "proxy_url": "socks5://proxy.example.test:1080",
+                "proxy_password": secret,
+            },
         )
         assert saved.is_success
         assert saved.json()["llm_api_key"] == "****"
@@ -20,9 +27,13 @@ def test_credentials_interoperate_and_use_independent_nonces(instance, monkeypat
             before = disk.execute("SELECT llm_api_key, proxy_password FROM settings").fetchone()
         assert before is not None
         assert before[0][:12] != before[1][:12]
-        for field, envelope in zip(("llm_api_key", "proxy_password"), before, strict=True):
+        bindings = {
+            "llm_api_key": "https://model.example.test/v1",
+            "proxy_password": "socks5://proxy.example.test:1080",
+        }
+        for field, envelope in zip(bindings, before, strict=True):
             decrypted = AESGCM(instance.key).decrypt(envelope[:12], envelope[12:], field.encode())
-            assert decrypted.decode() == secret
+            assert json.loads(decrypted) == {"address": bindings[field], "value": secret}
         assert client.patch("/api/settings", json={"llm_model": "updated"}).is_success
         with closing(sqlite3.connect(instance.path)) as disk:
             assert (
@@ -33,6 +44,16 @@ def test_credentials_interoperate_and_use_independent_nonces(instance, monkeypat
 
         with client.app.state.database.read() as conn:
             assert read_runtime_settings(conn).llm_api_key == secret
+        equivalent = client.patch(
+            "/api/settings",
+            json={
+                "llm_base_url": "https://MODEL.example.test:443/v1/",
+                "proxy_url": "socks5://PROXY.example.test:1080/",
+            },
+        )
+        assert equivalent.is_success
+        assert equivalent.json()["llm_credentials_need_update"] is False
+        assert equivalent.json()["proxy_credentials_need_update"] is False
 
     monkeypatch.setenv("APP_SECRET_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
     with pytest.raises(RuntimeError, match="主密钥"):

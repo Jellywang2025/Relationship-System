@@ -1,10 +1,12 @@
+import json
 import secrets
 from dataclasses import dataclass, field, fields
 from typing import Annotated
 
+import httpx
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.db import Connection, read_db, write_db
@@ -27,7 +29,12 @@ DEFAULT_RANK_REFERENCE = (
     "6 副厅局级；5 正县处级；4 副县处级；3 正乡科级；2 副乡科级；1 科员；0 未知。"
 )
 MASK = "****"
-SECRET_FIELDS = ("llm_api_key", "proxy_username", "proxy_password")
+SECRET_ADDRESSES = {
+    "llm_api_key": "llm_base_url",
+    "proxy_username": "proxy_url",
+    "proxy_password": "proxy_url",
+}
+REBIND_FLAGS = {"llm_credentials_need_update", "proxy_credentials_need_update"}
 KEY_CHECK = b"relationship-system/settings/v1"
 router = APIRouter(prefix="/api/settings")
 
@@ -44,9 +51,13 @@ class RuntimeSettings:
     proxy_password: str | None = field(default=None, repr=False)
     extraction_prompt: str = DEFAULT_PROMPT
     rank_reference: str = DEFAULT_RANK_REFERENCE
+    llm_credentials_need_update: bool = False
+    proxy_credentials_need_update: bool = False
 
 
-SETTING_FIELDS = tuple(item.name for item in fields(RuntimeSettings))
+SETTING_FIELDS = tuple(
+    item.name for item in fields(RuntimeSettings) if item.name not in REBIND_FLAGS
+)
 ShortText = Annotated[str, Field(max_length=1024)]
 
 
@@ -102,38 +113,73 @@ def initialize_settings(conn: Connection) -> None:
     read_runtime_settings(conn)
 
 
-def read_runtime_settings(conn: Connection) -> RuntimeSettings:
-    """仅供服务端消费者逐项读取，避免整体序列化或日志输出。"""
-    row = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
+def _runtime_from_row(conn: Connection, row) -> RuntimeSettings:
     if row is None or _open(conn, "key_check", row["key_check"]) != KEY_CHECK:
         raise RuntimeError("主密钥检查失败")
     data = {name: row[name] for name in SETTING_FIELDS}
     data["proxy_enabled"] = bool(data["proxy_enabled"])
-    for name in SECRET_FIELDS:
-        if data[name] is not None:
-            data[name] = _open(conn, name, data[name]).decode("utf-8")
-    return RuntimeSettings(**data)
+    stale_addresses = set()
+    try:
+        for address_field in ("llm_base_url", "proxy_url"):
+            active_address = data[address_field]
+            if _setting_url(active_address, proxy=address_field == "proxy_url") != active_address:
+                raise ValueError
+        for name, address_field in SECRET_ADDRESSES.items():
+            envelope = data[name]
+            data[name] = None
+            if envelope is None:
+                continue
+            if len(envelope) > 32 * 1024:
+                raise ValueError
+            stored = json.loads(_open(conn, name, envelope))
+            if not isinstance(stored, dict) or set(stored) != {"address", "value"}:
+                raise ValueError
+            binding, value = stored["address"], stored["value"]
+            if not isinstance(binding, str) or not isinstance(value, str) or not value:
+                raise ValueError
+            if _setting_url(binding, proxy=address_field == "proxy_url") != binding:
+                raise ValueError
+            if binding and binding == data[address_field]:
+                data[name] = value
+            else:
+                stale_addresses.add(address_field)
+    except (ValueError, TypeError, httpx.InvalidURL):
+        raise RuntimeError("保存的凭据或地址绑定已损坏") from None
+    proxy_needs_update = "proxy_url" in stale_addresses
+    if proxy_needs_update:
+        data["proxy_username"] = data["proxy_password"] = None
+    return RuntimeSettings(
+        **data,
+        llm_credentials_need_update="llm_base_url" in stale_addresses,
+        proxy_credentials_need_update=proxy_needs_update,
+    )
+
+
+def read_runtime_settings(conn: Connection) -> RuntimeSettings:
+    """仅供服务端逐项读取。凭据只随仍匹配的服务地址返回。"""
+    return _runtime_from_row(conn, conn.execute("SELECT * FROM settings WHERE id = 1").fetchone())
 
 
 def _masked(conn: Connection) -> dict[str, str | int | bool | None]:
     row = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
-    result = {name: row[name] for name in SETTING_FIELDS if name not in SECRET_FIELDS}
+    runtime = _runtime_from_row(conn, row)
+    result = {name: row[name] for name in SETTING_FIELDS if name not in SECRET_ADDRESSES}
     result["proxy_enabled"] = bool(result["proxy_enabled"])
-    for name in SECRET_FIELDS:
+    for name in SECRET_ADDRESSES:
         result[name] = MASK if row[name] is not None else None
+    result["llm_credentials_need_update"] = runtime.llm_credentials_need_update
+    result["proxy_credentials_need_update"] = runtime.proxy_credentials_need_update
     return result
 
 
 def _setting_url(value: str, *, proxy: bool = False) -> str:
     if not value:
         return ""
-    try:
-        url = validate_outbound_url(value, schemes=("http", "socks5") if proxy else ("https",))
-        if "?" in value or (proxy and url.split("://", 1)[1].rstrip("/").find("/") != -1):
-            raise OutboundURLRejected("地址不得包含查询参数，代理地址不得包含路径")
-    except OutboundURLRejected as exc:
-        raise HTTPException(422, str(exc)) from None
-    return url.rstrip("/")
+    url = validate_outbound_url(value, schemes=("http", "socks5") if proxy else ("https",))
+    parsed = httpx.URL(url)
+    if "?" in value or (proxy and parsed.path != "/"):
+        raise OutboundURLRejected("地址不得包含查询参数，代理地址不得包含路径")
+    return str(parsed).rstrip("/")
 
 
 @router.get("")
@@ -146,15 +192,22 @@ def get_settings(request: Request):
 def update_settings(patch: SettingsPatch, request: Request):
     data = patch.model_dump(exclude_unset=True)
     with write_db(request) as conn:
+        row = conn.execute("SELECT llm_base_url, proxy_url FROM settings WHERE id = 1").fetchone()
         for name in ("llm_base_url", "proxy_url"):
             if name in data:
-                data[name] = _setting_url(data[name], proxy=name == "proxy_url")
+                try:
+                    data[name] = _setting_url(data[name], proxy=name == "proxy_url")
+                except (OutboundURLRejected, httpx.InvalidURL) as exc:
+                    detail = str(exc) if isinstance(exc, OutboundURLRejected) else "地址格式不正确"
+                    raise HTTPException(422, detail) from None
 
-        for name in SECRET_FIELDS:
+        for name, address_field in SECRET_ADDRESSES.items():
             if data.get(name) == MASK:
                 del data[name]
             elif data.get(name) is not None:
-                data[name] = _seal(conn, name, data[name].encode("utf-8"))
+                binding = data.get(address_field, row[address_field])
+                payload = json.dumps({"address": binding, "value": data[name]}, ensure_ascii=False)
+                data[name] = _seal(conn, name, payload.encode("utf-8"))
 
         for name in SETTING_FIELDS:
             if name in data:
@@ -172,13 +225,18 @@ def reset_defaults(request: Request):
         return _masked(conn)
 
 
-@router.post("/test-llm")
-def check_llm(request: Request) -> Probe:
+def _runtime_for_request(request: Request) -> RuntimeSettings:
     with read_db(request) as conn:
-        settings = read_runtime_settings(conn)
+        return read_runtime_settings(conn)
+
+
+@router.post("/test-llm")
+async def check_llm(settings: Annotated[RuntimeSettings, Depends(_runtime_for_request)]) -> Probe:
+    if settings.llm_credentials_need_update:
+        raise HTTPException(422, "模型地址已变更，请重填或清除已保存的 API Key")
     if not settings.llm_base_url or not settings.llm_model:
         raise HTTPException(422, "请先保存模型地址和名称")
-    return probe_llm(
+    return await probe_llm(
         settings.llm_base_url,
         settings.llm_model,
         settings.llm_api_key,
@@ -187,16 +245,18 @@ def check_llm(request: Request) -> Probe:
 
 
 @router.post("/test-wikipedia")
-def check_wikipedia(request: Request) -> Probe:
-    with read_db(request) as conn:
-        settings = read_runtime_settings(conn)
+async def check_wikipedia(
+    settings: Annotated[RuntimeSettings, Depends(_runtime_for_request)],
+) -> Probe:
     proxy_url, proxy_auth = None, None
     if settings.proxy_enabled:
+        if settings.proxy_credentials_need_update:
+            raise HTTPException(422, "代理地址已变更，请重填或清除已保存的代理凭据")
         proxy_url = settings.proxy_url
         if not proxy_url:
             raise HTTPException(422, "请先保存代理地址")
         if settings.proxy_username is not None or settings.proxy_password is not None:
             proxy_auth = (settings.proxy_username or "", settings.proxy_password or "")
-    return probe_wikipedia(
+    return await probe_wikipedia(
         timeout=settings.llm_timeout_seconds, proxy_url=proxy_url, proxy_auth=proxy_auth
     )

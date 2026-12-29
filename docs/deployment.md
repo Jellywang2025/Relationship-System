@@ -4,7 +4,7 @@
 
 ## 首次启动
 
-需要 Docker Engine 和 Compose v2。复制配置模板，再填写管理员账号及至少 12 字符的独立强密码。管理员密码只用于创建新数据库，运行后可从部署环境撤下。
+需要 Docker Engine 和 Compose v2。复制配置模板，在 `.env` 填写管理员账号。
 
 ```bash
 cp .env.example .env
@@ -27,11 +27,15 @@ key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
 lines[lines.index("APP_SECRET_KEY=")] += key
 path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
-docker compose up --build -d --wait
+docker compose build app
+docker compose run --rm app /app/.venv/bin/python -m backend.bootstrap
+docker compose up -d --wait
 curl -fsS http://127.0.0.1:8000/api/health
 ```
 
-浏览器访问 `http://127.0.0.1:8000`。设置中依次配置模型接口、维基百科代理与抽取指令。模型连通性测试会发出一次最小请求，使用已保存的模型和密钥。维基百科代理在启用后只作用于该来源。
+引导容器通过标准输入读取至少 12 字符的管理员密码，交互输入关闭回显。引导完成后容器自动移除。持续运行的应用从数据库读取 Argon2id 管理员哈希。
+
+浏览器访问 `http://127.0.0.1:8000`。设置中依次配置模型接口、维基百科代理与抽取指令。模型连通性测试会发出一次最小请求，使用绑定到当前模型地址的密钥。启用的代理只用于维基百科。更换模型或代理地址后，可重新输入或清除绑定到旧地址的凭据。
 
 ## 服务器访问
 
@@ -59,6 +63,6 @@ APP_E2E_REQUIRED=1 bash scripts/check.sh full
 
 `static` 运行 Ruff、Pyright 与 TypeScript，`unit` 运行 pytest 契约/单测和 Vitest，`full` 依次运行两项检查、生产构建和浏览器用例。先执行 `npx --prefix frontend playwright install chromium` 安装测试浏览器，或设置 `APP_CHROME_EXECUTABLE` 指向正式 Chrome。浏览器未配置时，普通 `full` 明确输出跳过。设置 `APP_E2E_REQUIRED=1` 后，浏览器缺失会失败。已有独立 Python 环境可用 `CHECK_PYTHON` 指定解释器。
 
-`uv run --locked python tests/deployment_smoke.py` 以合成凭据创建隔离的 Compose 项目，检查服务启动、鉴权与重启后数据持久化。
+`uv run --locked python tests/deployment_smoke.py` 以合成凭据创建隔离的 Compose 项目，检查一次性首启、鉴权与重建容器后的数据持久化。
 
 代码推送和 PR 自动执行 `fast`。准备合入时由维护者为待合入 PR 加 `run-slow` 标签，核对当前候选提交上的 `slow` 已通过。纯文档与治理变更走现有治理工作流。

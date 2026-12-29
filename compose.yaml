@@ -7,7 +7,6 @@ services:
     environment:
       APP_SECRET_KEY: ${APP_SECRET_KEY:?需要设置主密钥}
       APP_ADMIN_USERNAME: ${APP_ADMIN_USERNAME:-}
-      APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:-}
       APP_PUBLIC_ORIGIN: ${APP_PUBLIC_ORIGIN:-}
     volumes:
       - store:/data

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from argon2.exceptions import InvalidHashError
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -60,7 +60,11 @@ def _check_database(conn: sqlite3.Connection, version: int) -> None:
     try:
         if owner is None or PASSWORD_HASHER.check_needs_rehash(owner["password_hash"]):
             raise DatabaseError("备份管理员凭据不兼容")
-    except InvalidHashError:
+        # 参数检查限制资源消耗，实际验证再检查编码能否被 Argon2 读取。
+        PASSWORD_HASHER.verify(owner["password_hash"], "relationship-backup-format-check")
+    except VerifyMismatchError:
+        pass
+    except (InvalidHashError, VerificationError):
         raise DatabaseError("备份管理员凭据不兼容") from None
 
 

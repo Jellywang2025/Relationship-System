@@ -16,6 +16,8 @@ interface SettingsData {
   proxy_password: string | null;
   extraction_prompt: string;
   rank_reference: string;
+  llm_credentials_need_update: boolean;
+  proxy_credentials_need_update: boolean;
 }
 
 interface Probe {
@@ -149,6 +151,9 @@ export function Settings() {
         <fieldset disabled={Boolean(busy)} className="panel">
           <legend><span><Cable size={19} aria-hidden="true" /> 模型接口</span></legend>
           <p className="muted section-intro">使用兼容 OpenAI 的 HTTPS 接口抽取公开履历。</p>
+          {current.llm_credentials_need_update && (
+            <Feedback error="模型地址已变更，请重填或清除已保存的 API Key。" />
+          )}
           <div className="form-grid">
             <label className="whole">API Base URL
               <input type="url" value={value("llm_base_url")} placeholder="https://api.example.com/v1"
@@ -179,6 +184,9 @@ export function Settings() {
             启用维基百科代理
           </label>
           <p className="muted section-intro">支持 HTTP 与 SOCKS5。启用后，维基百科采集和连接测试使用此代理。</p>
+          {value("proxy_enabled") && current.proxy_credentials_need_update && (
+            <Feedback error="代理地址已变更，请重填或清除已保存的代理账号和密码。" />
+          )}
           {value("proxy_enabled") && (
             <div className="form-grid">
               <label className="whole">代理地址

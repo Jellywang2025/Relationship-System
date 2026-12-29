@@ -1,8 +1,9 @@
+import asyncio
 import ipaddress
 import json
 import re
 from collections.abc import Collection
-from contextlib import closing
+from contextlib import aclosing
 from dataclasses import dataclass
 from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
@@ -78,7 +79,7 @@ class Probe:
     detail: str
 
 
-def _probe(
+async def _probe(
     target: str,
     *,
     timeout: int,
@@ -91,9 +92,16 @@ def _probe(
     detail = success
     try:
         target = validate_outbound_url(target)
-        with httpx.Client(
-            proxy=proxy, trust_env=False, follow_redirects=False, timeout=timeout
-        ) as client:
+        async with (
+            asyncio.timeout(timeout),
+            httpx.AsyncClient(
+                proxy=proxy,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                headers={"Accept-Encoding": "identity"},
+            ) as client,
+        ):
             if model is None:
                 request = client.build_request(
                     "GET",
@@ -126,16 +134,18 @@ def _probe(
                         "max_tokens": 8,
                     },
                 )
-            with closing(client.send(request, stream=True)) as response:
+            async with aclosing(await client.send(request, stream=True)) as response:
                 if response.is_redirect:
                     detail = "服务返回重定向，连接测试已停止"
                 elif not response.is_success:
                     detail = f"服务返回 HTTP {response.status_code}"
                 else:
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise ValueError
                     body = bytearray()
-                    for chunk in response.iter_bytes(chunk_size=8192):
+                    async for chunk in response.aiter_bytes():
                         body.extend(chunk)
-                        if len(body) > MAX_PROBE_BYTES or monotonic() - start > timeout:
+                        if len(body) > MAX_PROBE_BYTES:
                             raise ValueError
                     result = json.loads(body)
                     expected = "query" if model is None else "choices"
@@ -143,20 +153,20 @@ def _probe(
                         detail = "返回内容与接口格式不符"
     except OutboundURLRejected as exc:
         detail = str(exc)
-    except httpx.TimeoutException:
+    except (TimeoutError, httpx.TimeoutException):
         detail = "连接超时"
     except (httpx.HTTPError, TypeError, ValueError, OSError):
         detail = "连接失败，请检查服务地址、认证信息和网络设置"
     return Probe(detail == success, round((monotonic() - start) * 1000), detail)
 
 
-def probe_llm(url: str, model: str, api_key: str | None, timeout: int) -> Probe:
-    return _probe(
+async def probe_llm(url: str, model: str, api_key: str | None, timeout: int) -> Probe:
+    return await _probe(
         f"{url.rstrip('/')}/chat/completions", timeout=timeout, model=model, api_key=api_key
     )
 
 
-def probe_wikipedia(
+async def probe_wikipedia(
     *, timeout: int, proxy_url: str | None = None, proxy_auth: tuple[str, str] | None = None
 ) -> Probe:
     proxy = None
@@ -166,4 +176,4 @@ def probe_wikipedia(
             proxy = httpx.Proxy(validated, auth=proxy_auth)
         except (ValueError, httpx.HTTPError):
             return Probe(False, 0, "代理地址或认证信息无效")
-    return _probe(WIKIPEDIA_API, timeout=timeout, proxy=proxy)
+    return await _probe(WIKIPEDIA_API, timeout=timeout, proxy=proxy)

@@ -1,4 +1,4 @@
-"""用独立的 Compose 项目验证健康检查、登录和重启后数据持久化。"""
+"""用独立 Compose 项目验证首启、鉴权和重建后的数据持久化。"""
 
 import base64
 import json
@@ -22,7 +22,7 @@ def run_smoke() -> None:
         config = Path(directory) / "app.env"
         config.write_text(
             f"APP_BIND_PORT=0\nAPP_SECRET_KEY={key}\n"
-            f"APP_ADMIN_USERNAME=deploy-fixture\nAPP_ADMIN_PASSWORD={password}\nAPP_PUBLIC_ORIGIN=\n",
+            "APP_ADMIN_USERNAME=deploy-fixture\nAPP_PUBLIC_ORIGIN=\n",
             encoding="utf-8",
         )
         base = [
@@ -46,7 +46,7 @@ def run_smoke() -> None:
             name: value for name, value in os.environ.items() if name.upper() not in app_variables
         }
 
-        def compose(*args: str, capture: bool = False) -> str:
+        def compose(*args: str, capture: bool = False, stdin: str | None = None) -> str:
             result = subprocess.run(
                 [*base, *args],
                 cwd=ROOT,
@@ -54,8 +54,14 @@ def run_smoke() -> None:
                 text=True,
                 capture_output=capture,
                 env=environment,
+                input=stdin,
             )
+            if capture and (password in result.stdout or password in result.stderr):
+                raise AssertionError("部署命令输出包含引导密码")
             return result.stdout.strip() if capture else ""
+
+        def container_id() -> str:
+            return compose("ps", "-q", "app", capture=True)
 
         def client(origin: str):
             assert origin.startswith("http://127.0.0.1:")
@@ -84,7 +90,23 @@ def run_smoke() -> None:
             return call
 
         try:
-            compose("up", "--build", "-d", "--wait", "--wait-timeout", "90")
+            rendered = json.loads(compose("config", "--format", "json", capture=True))
+            assert "APP_ADMIN_PASSWORD" not in rendered["services"]["app"]["environment"], (
+                "常驻服务不得接收明文引导密码"
+            )
+            compose("build", "app")
+            compose(
+                "run",
+                "--rm",
+                "-T",
+                "app",
+                "/app/.venv/bin/python",
+                "-m",
+                "backend.bootstrap",
+                capture=True,
+                stdin=password + "\n",
+            )
+            compose("up", "-d", "--wait", "--wait-timeout", "90")
             call = client("http://" + compose("port", "app", "8000", capture=True))
             assert (
                 json.loads(call("/api/settings", "PATCH", {"llm_model": "deploy-fixture"}))[
@@ -92,11 +114,15 @@ def run_smoke() -> None:
                 ]
                 == "deploy-fixture"
             )
-            compose("stop", "app")
-            compose("up", "-d", "--wait", "--wait-timeout", "90")
+            first_id = container_id()
+            compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "90")
+            second_id = container_id()
+            assert first_id and second_id and first_id != second_id
             call = client("http://" + compose("port", "app", "8000", capture=True))
             assert json.loads(call("/api/settings"))["llm_model"] == "deploy-fixture"
-            print("PASS Compose 健康检查、静态入口、鉴权和重启持久化")
+            compose("logs", "--no-color", "app", capture=True)
+            assert password not in config.read_text(encoding="utf-8")
+            print("PASS Compose 一次性首启、健康检查、鉴权和重建持久化")
         finally:
             compose("down", "--volumes", "--rmi", "local")
 

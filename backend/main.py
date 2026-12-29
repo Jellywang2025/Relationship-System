@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -8,8 +8,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from backend import auth, backup, settings
+from backend.bootstrap import initialize_store
 from backend.config import Config
-from backend.db import Database, migrate
+from backend.db import Database
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -24,13 +25,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        database.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(database.connect(database.path)) as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
-            migrate(conn, initialize=True)
-        with database.write() as conn:
-            auth.initialize_admin(conn, config)
-            settings.initialize_settings(conn)
+        initialize_store(database, config)
         yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

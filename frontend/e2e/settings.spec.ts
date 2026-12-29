@@ -10,6 +10,7 @@ async function signIn(page: Page, password: string) {
 test("same store through desktop settings, mobile backup, restore and password change", async ({
   page, browser,
 }, testInfo) => {
+  test.setTimeout(45000);
   const initialPassword = process.env.APP_E2E_PASSWORD ?? "";
   const mode = "synthetic-browser-model";
   const changed = "synthetic-changed-model";
@@ -22,6 +23,14 @@ test("same store through desktop settings, mobile backup, restore and password c
   await page.getByLabel("模型名称").fill(mode);
   await page.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));
   await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByRole("status")).toContainText("设置已保存");
+  await page.getByLabel("API Base URL").fill("https://changed.example.test/v1");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  const rebind = page.getByText("模型地址已变更，请重填或清除已保存的 API Key。");
+  await expect(rebind).toBeVisible();
+  await page.getByLabel("API Key").fill(randomBytes(24).toString("base64url"));
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(rebind).toBeHidden();
   await expect(page.getByRole("status")).toContainText("设置已保存");
   if (process.env.APP_E2E_SCREENSHOTS) {
     await page.screenshot({ path: testInfo.outputPath("settings-desktop.png"), fullPage: true });
