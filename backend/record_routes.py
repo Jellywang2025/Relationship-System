@@ -3,7 +3,7 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from backend.db import read_db, write_db
-from backend.record_store import delete, one, save, wire
+from backend.record_store import check_edit, delete, one, save, wire
 from backend.records import (
     append_source,
     facts_changed,
@@ -18,10 +18,11 @@ from backend.records_models import (
     ArchiveInput,
     GroupInput,
     ManualInput,
-    Name,
     NoteInput,
+    OfficialInput,
     ResearchInput,
     ResearchPreconditions,
+    ShortName,
     new_id,
     now,
     parse,
@@ -96,8 +97,10 @@ def get_official(request: Request, identifier: str):
 def change_official(request: Request, identifier: str, payload: dict):
     with write_db(request) as conn:
         previous = official_row(conn, identifier)
+        expected_profile = payload.pop("expected", None)
         expected = parse(ResearchPreconditions, payload.pop("expected_research", {}))
         public, private = split_profile(payload)
+        check_edit(previous, public, expected_profile, set(OfficialInput.model_fields))
         if public:
             write_profile(conn, identifier, public, existing=previous)
             facts_changed(conn, {identifier})
@@ -107,7 +110,7 @@ def change_official(request: Request, identifier: str, payload: dict):
 
 
 @router.post("/officials/{identifier}/topics")
-def add_topic(request: Request, identifier: str, body: dict[str, Name]):
+def add_topic(request: Request, identifier: str, body: dict[str, ShortName]):
     if set(body) != {"topic"}:
         raise HTTPException(422, "请输入专题名称")
     with write_db(request) as conn:
@@ -117,10 +120,8 @@ def add_topic(request: Request, identifier: str, body: dict[str, Name]):
             (identifier,),
         ).fetchone()
         topics = wire(row)["topics"] if row else []
-        if body["topic"] not in topics:
-            topics.append(body["topic"])
-            write_research(conn, identifier, {"topics": topics})
-        return {"topics": topics}
+        result = write_research(conn, identifier, {"topics": [*topics, body["topic"]]})
+        return {"topics": result["topics"]}
 
 
 @router.delete("/officials/{identifier}", status_code=204)

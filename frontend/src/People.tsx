@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   type Archive, type Education, type Items, type Org, type Person, type Profile, dateLabel,
-  field, label, listField, Loading, NameList, nullable, numeric, Options, OrgOptions, ranks, RecordForm,
+  editPatch, field, label, listField, Loading, NameList, nullable, numeric, Options, OrgOptions, ranks, RecordForm,
   removeRecord, saveRecord, statuses, useAction, useLoad,
 } from "./recordUi";
 import { Career } from "./Career";
@@ -108,9 +108,23 @@ function EducationFields({ education }: { education: Education[] }) {
 
 function ProfileEditor({ profile, orgs, onSaved }: { profile: Profile; orgs: Org[]; onSaved: () => void }) {
   const action = useAction();
+  const [baseline, setBaseline] = useState(profile);
+  const [revision, setRevision] = useState(0);
   return <section className="panel stack records-panel"><h2>基础画像</h2>{action.message}
-    <RecordForm button="保存画像" busy={action.busy} submit={(data) => void action.run(async () => {
-      await saveRecord(`/api/officials/${profile.id}`, {
+    <RecordForm key={revision} button="保存画像" busy={action.busy} submit={(data) => void action.run(async () => {
+      const initial = {
+        ...baseline,
+        name: baseline.name.trim(),
+        gender: baseline.gender?.trim() || null,
+        ethnicity: baseline.ethnicity?.trim() || null,
+        current_title: baseline.current_title?.trim() || null,
+        birth_ym: baseline.birth_ym ? Number(dateLabel(baseline.birth_ym).replace("-", "")) : null,
+        education: baseline.education.map((row) => ({
+          school: row.school.trim(), major: row.major?.trim() || null,
+          start_year: row.start_year, end_year: row.end_year, degree: row.degree?.trim() || null,
+        })),
+      };
+      const values = {
         name: field(data, "name"), aliases: listField(data, "aliases"), gender: nullable(data, "gender"),
         birth_ym: numeric(data, "birth"), ethnicity: nullable(data, "ethnicity"),
         hometown_region_id: nullable(data, "hometown"), current_status: field(data, "status"),
@@ -120,21 +134,24 @@ function ProfileEditor({ profile, orgs, onSaved }: { profile: Profile; orgs: Org
           start_year: numeric(data, `start-${key}`), end_year: numeric(data, `end-${key}`),
           degree: nullable(data, `degree-${key}`),
         })),
-      }, "PATCH");
+      };
+      const saved = await saveRecord<Profile>(`/api/officials/${profile.id}`, editPatch(initial, values, baseline), "PATCH");
+      setBaseline(saved);
+      setRevision((value) => value + 1);
       onSaved();
     })}>
-      <label>姓名<input name="name" required maxLength={256} defaultValue={profile.name} /></label>
-      <NameList name="aliases" title="曾用名" initial={profile.aliases} />
-      <label>性别<input name="gender" maxLength={256} defaultValue={profile.gender ?? ""} /></label>
+      <label>姓名<input name="name" required maxLength={256} defaultValue={baseline.name} /></label>
+      <NameList name="aliases" title="曾用名" initial={baseline.aliases} />
+      <label>性别<input name="gender" maxLength={256} defaultValue={baseline.gender ?? ""} /></label>
       <label>出生年月<input name="birth" inputMode="numeric" pattern="[0-9]{4}(-[0-9]{2})?"
-        placeholder="YYYY 或 YYYY-MM" defaultValue={profile.birth_ym ? dateLabel(profile.birth_ym) : ""} /></label>
-      <label>民族<input name="ethnicity" maxLength={256} defaultValue={profile.ethnicity ?? ""} /></label>
-      <label>籍贯<select name="hometown" defaultValue={profile.hometown_region_id ?? ""}>
+        placeholder="YYYY 或 YYYY-MM" defaultValue={baseline.birth_ym ? dateLabel(baseline.birth_ym) : ""} /></label>
+      <label>民族<input name="ethnicity" maxLength={256} defaultValue={baseline.ethnicity ?? ""} /></label>
+      <label>籍贯<select name="hometown" defaultValue={baseline.hometown_region_id ?? ""}>
         <OrgOptions orgs={orgs.filter((org) => org.node_type === "region")} />
       </select></label>
-      <label>当前状态<select name="status" defaultValue={profile.current_status}><Options values={statuses} /></select></label>
-      <label>现任或最后职务<input name="title" maxLength={256} defaultValue={profile.current_title ?? ""} /></label>
-      <EducationFields education={profile.education} />
+      <label>当前状态<select name="status" defaultValue={baseline.current_status}><Options values={statuses} /></select></label>
+      <label>现任或最后职务<input name="title" maxLength={256} defaultValue={baseline.current_title ?? ""} /></label>
+      <EducationFields education={baseline.education} />
     </RecordForm>
   </section>;
 }

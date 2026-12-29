@@ -4,8 +4,8 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from backend.db import read_db
-from backend.record_store import SCOPE, one, wire
-from backend.records_models import Status, current_month, month_index
+from backend.record_store import SCOPE, one, register_short_name, wire
+from backend.records_models import Status, current_month, month_index, normalize_short_name
 
 router = APIRouter(prefix="/api")
 RankQuery = Annotated[int | None, Query(ge=0, le=11)]
@@ -14,9 +14,9 @@ TextQuery = Annotated[str, Query(max_length=256)]
 TEXT_MATCH = """
 (
     instr(lower(o.name), :term) OR instr(o.name_pinyin, :compact_term) OR instr(lower(o.current_title), :term)
-    OR EXISTS (SELECT 1 FROM json_each(o.aliases_json) WHERE instr(lower(value), :term))
-    OR EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE instr(lower(value), :term))
-    OR EXISTS (SELECT 1 FROM json_each(p.topics_json) WHERE instr(lower(value), :term))
+    OR EXISTS (SELECT 1 FROM json_each(o.aliases_json) WHERE instr(lower(short_name(value)), :short_term))
+    OR EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE instr(lower(short_name(value)), :short_term))
+    OR EXISTS (SELECT 1 FROM json_each(p.topics_json) WHERE instr(lower(short_name(value)), :short_term))
     OR instr(lower(p.family_notes), :term) OR instr(lower(p.business_notes), :term)
     OR EXISTS (
         SELECT 1 FROM research_notes n WHERE n.official_id=o.id AND instr(lower(n.content_md), :term)
@@ -25,7 +25,7 @@ TEXT_MATCH = """
         SELECT 1 FROM tenures t LEFT JOIN org_nodes org ON t.org_node_id=org.id
         WHERE t.official_id=o.id AND (
             instr(lower(t.title), :term) OR instr(lower(t.raw_org_name), :term) OR instr(lower(org.name), :term)
-            OR EXISTS (SELECT 1 FROM org_aliases a WHERE a.org_node_id=org.id AND instr(lower(a.alias_name), :term))
+            OR EXISTS (SELECT 1 FROM org_aliases a WHERE a.org_node_id=org.id AND instr(lower(short_name(a.alias_name)), :short_term))
         )
     )
 )
@@ -45,21 +45,29 @@ def search(
 ):
     if min_rank is not None and max_rank is not None and min_rank > max_rank:
         raise HTTPException(422, "行政级别区间无效")
-    parameters: dict[str, str | int] = {}
+    parameters: dict[str, str | int | None] = {}
     conditions: list[str] = []
     if term := q.strip().lower():
         conditions.append(TEXT_MATCH)
-        parameters.update(term=term, compact_term="".join(term.split()))
+        parameters.update(
+            term=term,
+            compact_term="".join(term.split()),
+            short_term=normalize_short_name(term) or None,
+        )
     for name, value, condition in (
         ("status", status, "o.current_status=:status"),
         ("min_rank", min_rank, "o.highest_rank_level>=:min_rank"),
         ("max_rank", max_rank, "o.highest_rank_level<=:max_rank"),
         ("hometown", hometown_region_id or None, "o.hometown_region_id=:hometown"),
-        ("tag", tag or None, "EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE value=:tag)"),
+        (
+            "tag",
+            normalize_short_name(tag) or None,
+            "EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE short_name(value)=:tag)",
+        ),
         (
             "topic",
-            topic or None,
-            "EXISTS (SELECT 1 FROM json_each(p.topics_json) WHERE value=:topic)",
+            normalize_short_name(topic) or None,
+            "EXISTS (SELECT 1 FROM json_each(p.topics_json) WHERE short_name(value)=:topic)",
         ),
     ):
         if value is not None:
@@ -67,6 +75,7 @@ def search(
             parameters[name] = value
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     with read_db(request) as conn:
+        register_short_name(conn)
         rows = conn.execute(
             """
             SELECT o.id, o.name, o.aliases_json, o.current_status, o.current_title,

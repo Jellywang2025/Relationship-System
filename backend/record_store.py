@@ -4,6 +4,8 @@ from collections.abc import Sequence
 
 from fastapi import HTTPException
 
+from backend.records_models import SHORT_NAME_FIELDS, normalize_short_name, normalize_short_names
+
 
 def one(
     conn: sqlite3.Connection,
@@ -47,10 +49,37 @@ def delete(conn: sqlite3.Connection, table: str, identifier: str) -> None:
 
 
 def wire(row: sqlite3.Row | dict) -> dict:
-    return {
+    data = {
         key.removesuffix("_json"): json.loads(value) if key.endswith("_json") else value
         for key, value in dict(row).items()
     }
+    for field in SHORT_NAME_FIELDS.intersection(data):
+        data[field] = normalize_short_names(data[field])
+    return data
+
+
+def register_short_name(conn: sqlite3.Connection) -> None:
+    conn.create_function("short_name", 1, normalize_short_name, deterministic=True)
+
+
+def check_edit(current: dict, changes: dict, expected: object, editable: set[str]) -> None:
+    if expected is None:
+        return
+    if (
+        not isinstance(expected, dict)
+        or expected.keys() != changes.keys()
+        or not expected.keys() <= editable
+    ):
+        raise HTTPException(422, "请同时提交改动字段的编辑前原值")
+    for key, value in expected.items():
+        if (
+            key == "aliases"
+            and isinstance(value, list)
+            and all(isinstance(item, str) for item in value)
+        ):
+            value = normalize_short_names(value)
+        if json.dumps(value, sort_keys=True) != json.dumps(current[key], sort_keys=True):
+            raise HTTPException(409, "编辑的字段已被修改，请重新读取后保存")
 
 
 def encode(values: dict, *fields: str) -> dict:

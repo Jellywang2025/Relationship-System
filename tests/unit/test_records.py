@@ -143,6 +143,7 @@ def test_review_increment_keeps_private_state_and_retries_identified_tenure(inst
         data = {
             "official": {
                 "current_title": "审核追加",
+                "aliases": ["\ufeff审核、曾用名\n  组", "审核、曾用名 组", " "],
                 "tags": ["覆盖失败"],
                 "family_notes": "不可写入",
             },
@@ -164,6 +165,7 @@ def test_review_increment_keeps_private_state_and_retries_identified_tenure(inst
         actual = client.get(f"/api{path}").json()
         assert actual["name"] == "沙盘人物甲"
         assert actual["current_title"] == "审核追加"
+        assert actual["aliases"] == ["审核、曾用名 组"]
         assert actual["family_notes"] is None
         assert actual["tags"] == ["内部"]
         assert actual["highest_rank_level"] == 7
@@ -362,3 +364,94 @@ def test_merge_rejects_alias_overflow_atomically(instance):
         assert response.status_code == 409
         assert client.get(f"/api/orgs/{source['id']}").json() == source
         assert client.get(f"/api/orgs/{keep['id']}").json() == keep
+
+
+def test_short_names_normalize_across_write_read_and_search(instance):
+    import json
+
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        raw = "\ufeff  档案、甲\r\n  二组\x00 "
+        canonical = "档案、甲 二组"
+        org = post(
+            client, "/orgs", name="规范演练机构", node_type="org", aliases=[raw, canonical, " \t"]
+        )
+        person = post(
+            client,
+            "/officials",
+            name="短名称演练",
+            aliases=[raw, canonical],
+            tags=[raw, " \t", canonical],
+            topics=[raw, canonical],
+            family_notes="  正文\n\n  ",
+        )
+        assert (
+            org["aliases"] == person["aliases"] == person["tags"] == person["topics"] == [canonical]
+        )
+        assert person["family_notes"] == "  正文\n\n  "
+        path = f"/api/officials/{person['id']}"
+        with client.app.state.database.write() as conn:
+            conn.execute(
+                "UPDATE official_research SET topics_json=? WHERE official_id=?",
+                (json.dumps([raw, canonical, " "]), person["id"]),
+            )
+            conn.execute(
+                "UPDATE org_aliases SET alias_name=? WHERE org_node_id=?", (raw, org["id"])
+            )
+        assert client.get(path).json()["topics"] == [canonical]
+        assert client.get("/api/orgs").json()["items"][0]["aliases"] == [canonical]
+        for params in ({"topic": raw}, {"tag": raw}, {"q": raw}):
+            assert [
+                item["id"] for item in client.get("/api/search", params=params).json()["items"]
+            ] == [person["id"]]
+        post(client, f"/officials/{person['id']}/tenures", title="异名任职", org_node_id=org["id"])
+        assert (
+            client.get("/api/search", params={"q": "甲 二"}).json()["items"][0]["id"]
+            == person["id"]
+        )
+        result = client.post(path + "/topics", json={"topic": "\ufeff追加\r\n专题"})
+        assert (
+            result.json()["topics"] == client.get(path).json()["topics"] == [canonical, "追加 专题"]
+        )
+        with client.app.state.database.read() as conn:
+            stored = conn.execute(
+                "SELECT topics_json FROM official_research WHERE official_id=?", (person["id"],)
+            ).fetchone()[0]
+            assert json.loads(stored) == [canonical, "追加 专题"]
+
+
+def test_record_patch_checks_fields_atomically_and_ignores_legacy_null_lists(instance):
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        person = post(client, "/officials", name="前置条件演练", aliases=["原名"])
+        org = post(client, "/orgs", name="前置条件机构", node_type="org", aliases=["原名"])
+        for base, item in (("officials", person), ("orgs", org)):
+            path = f"/api/{base}/{item['id']}"
+            key, old = ("current_title", None) if base == "officials" else ("admin_level", 0)
+            current = "新职务" if base == "officials" else 4
+            assert client.patch(path, json={"aliases": ["另一端"]}).is_success
+            response = client.patch(path, json={key: current, "expected": {key: old}})
+            assert response.is_success and response.json()["aliases"] == ["另一端"]
+            conflict = client.patch(
+                path,
+                json={
+                    "aliases": ["旧端写入"],
+                    key: old,
+                    "expected": {"aliases": ["原名"], key: current},
+                },
+            )
+            assert conflict.status_code == 409
+            saved = client.get(path).json()
+            assert saved[key] == current and saved["aliases"] == ["另一端"]
+        path = f"/api/officials/{person['id']}"
+        response = client.patch(
+            path,
+            json={
+                "tags": ["新标签", "  "],
+                "family_notes": "  原样\n\n  ",
+                "expected_research": {"tags": None, "topics": None, "family_notes": None},
+            },
+        )
+        assert response.is_success
+        assert response.json()["tags"] == ["新标签"]
+        assert response.json()["family_notes"] == "  原样\n\n  "

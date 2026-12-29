@@ -55,10 +55,10 @@ function SnapshotRow({ person, selected, disabled, toggle }: {
     <details><summary>加入专题</summary>
       {action.message}
       <RecordForm className="records-controls" button="加入专题" busy={action.busy} submit={(data, form) => void action.run(async () => {
-        await saveRecord(`/api/officials/${person.official_id}/topics`, { topic: field(data, "topic") });
+        await saveRecord(`/api/officials/${person.official_id}/topics`, { topic: String(data.get("topic") ?? "") });
         form.reset();
       }, "已加入专题")}>
-        <label>专题名称<input name="topic" required maxLength={256} /></label>
+        <label>专题名称<textarea name="topic" rows={1} required maxLength={256} /></label>
       </RecordForm>
     </details>
   </li>;

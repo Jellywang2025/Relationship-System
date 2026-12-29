@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, field,
+import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, editPatch, field,
   nullable, numeric, listField, removeRecord, saveRecord, useAction, useLoad, label } from "./recordUi";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
@@ -10,41 +10,52 @@ const categories = { party_committee: "党委", government: "政府", hub_office
   legislature_cppcc: "人大政协", training: "党校培训", other: "其他" };
 
 function OrgEditor({ org, orgs, onSaved }: { org?: Org; orgs: Org[]; onSaved: (id: string) => void }) {
+  const [baseline, setBaseline] = useState(org);
   const [kind, setKind] = useState(org?.node_type ?? "org");
+  const [formRevision, setFormRevision] = useState(0);
   const action = useAction();
   const others = orgs.filter((node) => node.id !== org?.id);
   const path = org ? `/api/orgs/${org.id}` : "/api/orgs";
   return <section className="panel stack records-panel">
     <h2>{org ? org.name : "新建机构或区划"}</h2>
     {action.message}
-    <RecordForm button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
-      const row = await saveRecord<Org>(path, {
+    <RecordForm key={formRevision} button={org ? "保存机构" : "创建机构"} busy={action.busy} submit={(data) => void action.run(async () => {
+      const values = {
         name: field(data, "name"), node_type: kind, parent_id: nullable(data, "parent"),
         region_id: nullable(data, "region"), region_level: nullable(data, "level"),
         org_category: field(data, "category"), admin_level: numeric(data, "rank") ?? 0,
         aliases: listField(data, "aliases"), lineage_group_id: nullable(data, "lineage"),
-      }, org ? "PATCH" : "POST");
+      };
+      const payload = baseline
+        ? editPatch({
+          ...baseline, name: baseline.name.trim(), lineage_group_id: baseline.lineage_group_id?.trim() || null,
+        }, values, baseline)
+        : values;
+      const row = await saveRecord<Org>(path, payload, org ? "PATCH" : "POST");
+      setBaseline(row);
+      setKind(row.node_type);
+      setFormRevision((value) => value + 1);
       onSaved(row.id);
     })}>
-      <label>标准名称<input name="name" required maxLength={256} defaultValue={org?.name} /></label>
+      <label>标准名称<input name="name" required maxLength={256} defaultValue={baseline?.name} /></label>
       <label>节点类型<select name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
         <Options values={types} />
       </select></label>
-      {kind === "region" && <label>区划层级<select name="level" defaultValue={org?.region_level ?? "city"}>
+      {kind === "region" && <label>区划层级<select name="level" defaultValue={baseline?.region_level ?? "city"}>
         <Options values={regions} />
       </select></label>}
-      <label>上级节点<select name="parent" defaultValue={org?.parent_id ?? ""}>
+      <label>上级节点<select name="parent" defaultValue={baseline?.parent_id ?? ""}>
         <OrgOptions orgs={others} empty="顶层节点" />
       </select></label>
-      <label>所属行政区划<select name="region" defaultValue={org?.region_id ?? ""}>
+      <label>所属行政区划<select name="region" defaultValue={baseline?.region_id ?? ""}>
         <OrgOptions orgs={others.filter((node) => node.node_type === "region")} />
       </select></label>
-      <label>机构类别<select name="category" defaultValue={org?.org_category ?? "other"}>
+      <label>机构类别<select name="category" defaultValue={baseline?.org_category ?? "other"}>
         <Options values={categories} />
       </select></label>
-      <label>行政层级<input type="number" name="rank" min="0" max="11" defaultValue={org?.admin_level ?? 0} /></label>
-      <NameList name="aliases" title="别名" initial={org?.aliases ?? []} />
-      <label>历史沿革组<input name="lineage" list="lineage-groups" maxLength={256} defaultValue={org?.lineage_group_id ?? ""} /></label>
+      <label>行政层级<input type="number" name="rank" min="0" max="11" defaultValue={baseline?.admin_level ?? 0} /></label>
+      <NameList name="aliases" title="别名" initial={baseline?.aliases ?? []} />
+      <label>历史沿革组<input name="lineage" list="lineage-groups" maxLength={256} defaultValue={baseline?.lineage_group_id ?? ""} /></label>
       <datalist id="lineage-groups">{[...new Set(orgs.flatMap((node) => node.lineage_group_id || []))]
         .map((value) => <option key={value} value={value} />)}</datalist>
     </RecordForm>
@@ -113,8 +124,8 @@ export function Organizations() {
           })}
         </>}
       </section>
-      {(active || creating) && <OrgEditor key={`${selected}-${revision}-${JSON.stringify(active)}`} org={active} orgs={orgs}
-        onSaved={(id) => { setSelected(id); setCreating(false); setRevision((n) => n + 1); refresh(); }} />}
+      {(active || creating) && <OrgEditor key={`${selected}-${revision}`} org={active} orgs={orgs}
+        onSaved={(id) => { setSelected(id); setCreating(false); refresh(); }} />}
     </div>}
   </div>;
 }

@@ -1,10 +1,12 @@
 from datetime import UTC, datetime
 from typing import Annotated, Literal
+from unicodedata import category
 from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -13,10 +15,39 @@ from pydantic import (
 )
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+def normalize_short_name(value: str) -> str:
+    """保留名称标点，折叠内部空白并移除 BOM 和非空白控制字符。"""
+    return " ".join(
+        "".join(
+            char
+            for char in value
+            if char != "\ufeff" and (category(char) != "Cc" or char in "\t\n\v\f\r\u0085")
+        ).split()
+    )
+
+
+def normalize_short_names(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(name for value in values if (name := normalize_short_name(value))))
+
+
+def prepare_names(value: object) -> object:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return normalize_short_names(value)
+    return value
+
+
+def prepare_short_name(value: object) -> object:
+    return normalize_short_name(value) if isinstance(value, str) else value
+
+
+ShortName = Annotated[Name, BeforeValidator(prepare_short_name)]
 Text = Annotated[str, StringConstraints(max_length=100_000)]
 Rank = Annotated[int, Field(ge=0, le=11)]
 NAME_LIST_LIMIT = 100
-Names = Annotated[list[Name], Field(max_length=NAME_LIST_LIMIT)]
+Names = Annotated[list[Name], Field(max_length=NAME_LIST_LIMIT), BeforeValidator(prepare_names)]
+SHORT_NAME_FIELDS = {"aliases", "tags", "topics"}
 Precision = Literal["month", "year", "unknown"]
 Status = Literal["active", "retired", "transferred", "investigated", "deceased", "unknown"]
 RegionLevel = Literal["country", "province", "city", "county"]

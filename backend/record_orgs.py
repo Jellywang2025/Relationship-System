@@ -4,9 +4,24 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from backend.db import read_db, write_db
-from backend.record_store import SCOPE, affected_officials, delete, one, save
+from backend.record_store import (
+    SCOPE,
+    affected_officials,
+    check_edit,
+    delete,
+    one,
+    register_short_name,
+    save,
+)
 from backend.records import facts_changed, region_ref
-from backend.records_models import NAME_LIST_LIMIT, MergeInput, OrgInput, new_id, parse
+from backend.records_models import (
+    NAME_LIST_LIMIT,
+    MergeInput,
+    OrgInput,
+    new_id,
+    normalize_short_names,
+    parse,
+)
 
 router = APIRouter(prefix="/api/orgs")
 REGION_LEVELS = ("country", "province", "city", "county")
@@ -14,13 +29,17 @@ REGION_LEVELS = ("country", "province", "city", "county")
 
 def org_row(conn: sqlite3.Connection, identifier: str) -> dict:
     row = one(conn, "SELECT * FROM org_nodes WHERE id=?", (identifier,), "机构不存在")
-    row["aliases"] = [
-        alias[0]
-        for alias in conn.execute(
-            "SELECT alias_name FROM org_aliases WHERE org_node_id=? ORDER BY alias_name",
-            (identifier,),
+    row["aliases"] = sorted(
+        normalize_short_names(
+            [
+                alias[0]
+                for alias in conn.execute(
+                    "SELECT alias_name FROM org_aliases WHERE org_node_id=? ORDER BY alias_name",
+                    (identifier,),
+                )
+            ]
         )
-    ]
+    )
     return row
 
 
@@ -46,13 +65,12 @@ def ensure_outside_scope(conn: sqlite3.Connection, source: str, target: str) -> 
 
 
 def add_alias(conn: sqlite3.Connection, identifier: str, alias: str) -> None:
-    previous = conn.execute(
-        "SELECT org_node_id FROM org_aliases WHERE alias_name=?",
-        (alias,),
-    ).fetchone()
-    if previous:
-        if previous[0] != identifier:
-            raise HTTPException(409, "该别名已归属其他机构")
+    if conn.execute(
+        "SELECT 1 FROM org_aliases WHERE short_name(alias_name)=? AND org_node_id<>?",
+        (alias, identifier),
+    ).fetchone():
+        raise HTTPException(409, "该别名已归属其他机构")
+    if conn.execute("SELECT 1 FROM org_aliases WHERE alias_name=?", (alias,)).fetchone():
         return
     save(
         conn,
@@ -63,7 +81,24 @@ def add_alias(conn: sqlite3.Connection, identifier: str, alias: str) -> None:
     )
 
 
-def write_org(conn: sqlite3.Connection, identifier: str, data: OrgInput, *, update: bool):
+def write_aliases(conn: sqlite3.Connection, identifier: str, aliases: list[str]) -> None:
+    register_short_name(conn)
+    conn.execute(
+        "DELETE FROM org_aliases WHERE org_node_id=? AND alias_name NOT IN (SELECT value FROM json_each(?))",
+        (identifier, json.dumps(aliases)),
+    )
+    for alias in aliases:
+        add_alias(conn, identifier, alias)
+
+
+def write_org(
+    conn: sqlite3.Connection,
+    identifier: str,
+    data: OrgInput,
+    *,
+    update: bool,
+    replace_aliases: bool = True,
+):
     if data.parent_id:
         parent = org_row(conn, data.parent_id)
         ensure_outside_scope(conn, identifier, data.parent_id)
@@ -96,13 +131,8 @@ def write_org(conn: sqlite3.Connection, identifier: str, data: OrgInput, *, upda
         ):
             raise HTTPException(409, "该节点仍有行政区划引用")
     save(conn, "org_nodes", identifier, data.model_dump(exclude={"aliases"}), update=update)
-    aliases = set(data.aliases)
-    conn.execute(
-        "DELETE FROM org_aliases WHERE org_node_id=? AND alias_name NOT IN (SELECT value FROM json_each(?))",
-        (identifier, json.dumps(sorted(aliases))),
-    )
-    for alias in sorted(aliases):
-        add_alias(conn, identifier, alias)
+    if replace_aliases:
+        write_aliases(conn, identifier, data.aliases)
 
 
 @router.get("")
@@ -115,7 +145,7 @@ def list_orgs(request: Request):
             by_org.setdefault(identifier, []).append(alias)
         return {
             "items": [
-                {**dict(row), "aliases": by_org.get(row["id"], [])}
+                {**dict(row), "aliases": sorted(normalize_short_names(by_org.get(row["id"], [])))}
                 for row in conn.execute("SELECT * FROM org_nodes ORDER BY name, id")
             ]
         }
@@ -140,10 +170,14 @@ def create_org(request: Request, data: OrgInput):
 def change_org(request: Request, identifier: str, changes: dict):
     with write_db(request) as conn:
         old = org_row(conn, identifier)
+        expected = changes.pop("expected", None)
+        check_edit(old, changes, expected, set(OrgInput.model_fields))
+        if not changes:
+            return old
         data = parse(OrgInput, {**{k: v for k, v in old.items() if k != "id"}, **changes})
         seeds = lineage_seeds(conn, old["lineage_group_id"], data.lineage_group_id)
         affected = affected_officials(conn, seeds | {identifier})
-        write_org(conn, identifier, data, update=True)
+        write_org(conn, identifier, data, update=True, replace_aliases="aliases" in changes)
         facts_changed(conn, affected | affected_officials(conn, seeds | {identifier}))
         return org_row(conn, identifier)
 
@@ -170,9 +204,10 @@ def merge_org(request: Request, identifier: str, data: MergeInput):
         source_group, target_group = source["lineage_group_id"], target["lineage_group_id"]
         if source_group and target_group and source_group != target_group:
             raise HTTPException(409, "请先核对两个节点的历史沿革组")
-        aliases = set(source["aliases"]) | set(target["aliases"])
+        aliases = [*source["aliases"], *target["aliases"]]
         if source["name"] != target["name"]:
-            aliases.add(source["name"])
+            aliases.append(source["name"])
+        aliases = normalize_short_names(aliases)
         if len(aliases) > NAME_LIST_LIMIT:
             raise HTTPException(409, "合并后的别名超过上限，请先整理别名")
         seeds = lineage_seeds(conn, source_group, target_group) | {identifier, keep}
@@ -186,8 +221,7 @@ def merge_org(request: Request, identifier: str, data: MergeInput):
             ("org_aliases", "org_node_id"),
         ):
             conn.execute(f"UPDATE {table} SET {column}=? WHERE {column}=?", (keep, identifier))
-        if source["name"] != target["name"]:
-            add_alias(conn, keep, source["name"])
+        write_aliases(conn, keep, aliases)
         if source_group and not target_group:
             conn.execute("UPDATE org_nodes SET lineage_group_id=? WHERE id=?", (source_group, keep))
         delete(conn, "org_nodes", identifier)

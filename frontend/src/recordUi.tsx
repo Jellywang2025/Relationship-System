@@ -126,12 +126,28 @@ export function numeric(data: FormData, name: string) {
 export function listField(data: FormData, name: string) {
   return JSON.parse(String(data.get(name) ?? "[]")) as string[];
 }
+
+export function editPatch(before: object, after: object, original = before) {
+  const formValues: Record<string, unknown> = { ...before };
+  const serverValues: Record<string, unknown> = { ...original };
+  const changes: Record<string, unknown> = {};
+  const expected: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(after)) {
+    if (JSON.stringify(formValues[key]) !== JSON.stringify(value)) {
+      changes[key] = value;
+      expected[key] = serverValues[key];
+    }
+  }
+  return { ...changes, expected };
+}
+
 export function NameList({ name, title, initial }: { name: string; title: string; initial: string[] }) {
   const sequence = useRef(initial.length);
   const [entries, setEntries] = useState(() => initial.map((value, key) => ({ key, value })));
   return <fieldset className="name-list">
     <legend>{title}</legend>
-    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value).filter(Boolean))} />
+    <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value)
+      .filter((value) => /[^\s\u0000-\u001f\u007f-\u009f]/u.test(value)))} />
     {entries.map(({ key, value }, index) => <div className="name-entry" key={key}>
       <textarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
         onChange={(event) => {

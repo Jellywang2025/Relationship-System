@@ -10,9 +10,9 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   page, browser,
 }, testInfo) => {
   test.setTimeout(60000);
-  const topicName = "合成、核验专题";
-  const literalTopic = "\ufeff原始专题";
-  const multilineTopic = "两行专题\n第二行";
+  const topicName = "合成、核验专题 现场";
+  const literalTopic = "原始专题";
+  const multilineTopic = "两行专题 第二行";
   await page.goto("/orgs");
   await signIn(page);
   await page.getByRole("button", { name: "新建机构" }).click();
@@ -73,16 +73,16 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     await page.getByRole("button", { name: "查询任职" }).click();
     await expect(page.getByText("切片内任职 39 个月")).toBeVisible();
     await page.locator("summary").filter({ hasText: /^加入专题$/ }).click();
-    await page.getByLabel("专题名称").fill(topicName);
+    await page.getByRole("textbox", { name: "专题名称", exact: true }).fill("\ufeff 合成、核验专题\n\t现场 ");
     await page.getByRole("button", { name: "加入专题", exact: true }).click();
     await expect(page.getByText("已加入专题")).toBeVisible();
     await phone.getByLabel("家族与亲属备注").fill("  手机端新增独立备注  ");
     await phone.getByRole("button", { name: "保存研判备注" }).click();
     await expect(phone.getByText("已保存", { exact: true })).toBeVisible();
-    const literalResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: literalTopic } });
+    const literalResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: "\ufeff" + literalTopic } });
     expect(literalResponse.ok()).toBeTruthy();
     expect((await literalResponse.json()).topics).toContain(literalTopic);
-    const multilineResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: multilineTopic } });
+    const multilineResponse = await page.request.post(`/api${profile}/topics`, { data: { topic: "两行专题\n第二行" } });
     expect(multilineResponse.ok()).toBeTruthy();
     await phone.reload();
     await phone.getByRole("button", { name: "私有研判" }).click();
@@ -120,5 +120,58 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
     expect((await exactMatch.json()).items).toHaveLength(1);
   } finally {
     await mobile.close();
+  }
+});
+
+test("人物和机构仅保存更改字段并拒绝并发改名", async ({ page, request }) => {
+  test.setTimeout(45000);
+  await page.goto("/orgs");
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "机构树" })).toBeVisible();
+  const secondLogin = await request.post("/api/auth/login", { data: {
+    username: process.env.APP_E2E_USERNAME ?? "", password: process.env.APP_E2E_PASSWORD ?? "",
+  } });
+  expect(secondLogin.ok()).toBeTruthy();
+  const create = async (path: string, body: object) => {
+    const response = await page.request.post(path, { data: body });
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).id as string;
+  };
+  const org = await create("/api/orgs", { name: "跨端测试机构", node_type: "org", aliases: ["原机构别名"] });
+  const person = await create("/api/officials", { name: "跨端测试人物", aliases: ["原曾用名"] });
+  for (const mode of ["org", "profile"] as const) {
+    const path = mode === "org" ? `/api/orgs/${org}` : `/api/officials/${person}`;
+    await page.goto(mode === "org" ? "/orgs" : `/officials/${person}`);
+    if (mode === "org") await page.getByRole("button", { name: /跨端测试机构/ }).click();
+    else await page.getByRole("button", { name: "基础画像" }).click();
+    const alias = page.getByRole("textbox", { name: mode === "org" ? "别名 1" : "曾用名 1", exact: true });
+    await expect(alias).toHaveValue(mode === "org" ? "原机构别名" : "原曾用名");
+    const other = page.getByLabel(mode === "org" ? "行政层级" : "现任或最后职务", { exact: true });
+    const save = page.getByRole("button", { name: mode === "org" ? "保存机构" : "保存画像" });
+    const apply = async (data: object) => expect((await request.patch(path, { data })).ok()).toBeTruthy();
+    await apply({ aliases: ["新端编辑"], ...(mode === "org" ? { name: "另一端机构名" } : { name: "另一端人物名" }) });
+    await page.getByRole("button", { name: mode === "org" ? "添加别名" : "添加曾用名", exact: true }).click();
+    await page.getByRole("textbox", { name: mode === "org" ? "别名 2" : "曾用名 2", exact: true }).fill("   ");
+    await other.fill(mode === "org" ? "3" : "本端新职务");
+    const [updated] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
+    expect(updated.ok()).toBeTruthy();
+    const changed = mode === "org" ? "admin_level" : "current_title";
+    expect(updated.request().postDataJSON()).toEqual({
+      [changed]: mode === "org" ? 3 : "本端新职务",
+      expected: { [changed]: mode === "org" ? 0 : null },
+    });
+    await expect(alias).toHaveValue("新端编辑");
+    expect((await updated.json()).name).toBe(mode === "org" ? "另一端机构名" : "另一端人物名");
+    await apply({ aliases: ["再次由另一端编辑"] });
+    await alias.fill("同字段冲突");
+    await other.fill(mode === "org" ? "4" : "不应部分写入");
+    const [conflict] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
+    expect(conflict.status()).toBe(409);
+    const persisted = await (await page.request.get(path)).json();
+    expect(mode === "org" ? persisted.admin_level : persisted.current_title).toBe(mode === "org" ? 3 : "本端新职务");
+    await alias.fill("新端编辑");
+    const [reverted] = await Promise.all([page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(path)), save.click()]);
+    expect(reverted.ok()).toBeTruthy();
+    expect((await reverted.json()).aliases).toEqual(["再次由另一端编辑"]);
   }
 });
