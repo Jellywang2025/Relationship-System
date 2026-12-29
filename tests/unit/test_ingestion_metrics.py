@@ -378,8 +378,9 @@ def test_mention_of_a_colleague_is_not_an_appointment():
     assert measure(case, draft, draft, RuntimeSettings().rank_reference).unsupported == 1
 
 
-def test_cropping_quote_cannot_turn_a_colleague_into_the_subject(monkeypatch):
-    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，与{ORG}科室主任共同调研。"
+@pytest.mark.parametrize("connector", ["，与", "，并与", "，会同", "，同", "并与"])
+def test_cropping_quote_cannot_turn_a_colleague_into_the_subject(monkeypatch, connector):
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长{connector}{ORG}科室主任共同调研。"
     case = material([fact()], source)
     fabricated = response(
         prediction(
@@ -428,6 +429,38 @@ def test_explicit_end_of_concurrent_role_overrides_shared_end(monkeypatch):
     assert report["final"]["dates"]["correct"] == 4
 
 
+@pytest.mark.parametrize(
+    ("first_end", "connector", "second_end", "bad_role"),
+    [
+        ("至2016年8月", "兼任", "至今", 1),
+        ("", "另任", "至2016年8月", 0),
+    ],
+)
+def test_explicit_role_end_scope_never_falls_back_to_a_different_role(
+    monkeypatch, first_end, connector, second_end, bad_role
+):
+    other = "霁鹭县水利局"
+    source = f"{PERSON}，2013年2月{first_end}任{ORG}副局长，{connector}{other}局长{second_end}。"
+    case = material([fact()], source)
+    draft = response(
+        prediction(source_quote=source), prediction(other, "局长", source_quote=source)
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(draft))
+    report = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    assert report["samples"][0]["final"]["activities"][bad_role]["evidence_issues"] == ["dates"]
+
+
+def test_same_period_is_an_appointment_link_not_a_colleague_mention(monkeypatch):
+    other = "霁鹭县水利局"
+    source = f"{PERSON}，2013年2月至2016年8月任{ORG}副局长，同期任{other}局长。"
+    case = material([fact(), fact(other, "局长", rank=3)], source)
+    raw = response(prediction(source_quote=source), prediction(other, "局长", source_quote=source))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: transport(raw))
+    report = evaluate([case], local_settings(), MeteredPace(0), "offline")
+    assert report["correction_requests"] == 0
+    assert report["final"]["hallucinated"] == 0
+
+
 def test_boundary_between_org_and_job_can_cut_through_the_role_prefix():
     case = material([fact()])
     draft = Extraction.model_validate(response(prediction(ORG + "副", "局长")))
@@ -472,14 +505,15 @@ def test_replay_keeps_legacy_redacted_rows_visible_as_unverifiable():
     assert replay["final"]["dates"]["total"] == 2
 
 
-def test_temporary_post_cannot_borrow_grade_of_earlier_appointment_to_same_title():
+@pytest.mark.parametrize("temporary", [f"挂职任{ORG}{TITLE}", f"到{ORG}挂职任{TITLE}"])
+def test_temporary_post_cannot_borrow_grade_of_earlier_appointment_to_same_title(temporary):
     row = {
         "raw_org_name": ORG,
         "title": TITLE,
         "record_kind": "employment",
         "start_ym": 202005,
         "end_ym": None,
-        "source_quote": f"2013年2月任{ORG}{TITLE}（正科级）；2020年5月挂职任{ORG}{TITLE}。",
+        "source_quote": f"2013年2月任{ORG}{TITLE}（正科级）；2020年5月{temporary}。",
     }
     assert rank_suggestion(row, None, RuntimeSettings().rank_reference, action="挂职") == 0
 

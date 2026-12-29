@@ -339,7 +339,7 @@ def rank_quote(row: dict) -> str | None:
         for _, fragment in activity_spans(quote)
         for mention in appointment_mentions(fragment, org, title)
     ]
-    if len(mentions) <= 1:
+    if len(mentions) <= 1 and quote.count(title) <= 1:
         return quote
     candidates = [
         mention.text

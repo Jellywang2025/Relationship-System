@@ -34,11 +34,17 @@ SUCCESSION = re.compile(
     rf"|{LATER}(?:改任|调任|转任|升任|出任|担任|就任|任职|任)"
     r"|继任|接任|改任|调任|转任|升任|晋升为"
 )
-CO_APPOINTMENT = r"(?:兼任|兼|并任|并担任|同时任|同时担任)"
-ROLE_BREAK = re.compile(rf"(?:[，,、]\s*)?{CO_APPOINTMENT}|、|[，,]\s*(?=与|同|会同|陪同)")
+CO_APPOINTMENT = r"(?:兼任|兼|(?:并|同时|同期)(?:担任|任))"
+SEPARATE_APPOINTMENT = r"(?:(?:另行|另|又|还)(?:担任|任))"
+ROLE_START = rf"(?:{CO_APPOINTMENT}|{SEPARATE_APPOINTMENT})"
+OTHER_SUBJECT = r"(?:并|又|还|曾)?(?:与|会同|陪同|同(?=[^，,。；;\n]{0,40}(?:共同|一起|一同)))"
+ROLE_BREAK = re.compile(
+    rf"(?:[，,、]\s*)?{ROLE_START}|、|[，,]\s*(?={OTHER_SUBJECT})|(?=并与|并会同|会同|陪同)"
+)
 APPOINTMENT_LINK = re.compile(
     r"[\s，,:：]*(?:[（(][^（）()。；;\n]{1,40}[）)]\s*)?"
     r"(?:(?:工作|学习|培训|就读)(?:期间)?[\s，,]*)?"
+    r"(?:(?:挂职|借调|交流|代理)(?:锻炼|工作)?[\s，,]*)?"
     r"(?:任|任职|担任|出任|当选为|为|的)?\s*"
 )
 SECRETARY_LINK = re.compile(r"[\u3400-\u9fff]{2,5}(?:同志)?的?")
@@ -191,7 +197,7 @@ def appointment_mentions(fragment: str, org: str | None, title: str) -> Iterator
     for start, end in sorted(roles):
         previous = [boundary for boundary in breaks if boundary.end() <= start]
         separator = previous[-1] if previous else None
-        first_word = re.search(CO_APPOINTMENT, separator[0]) if separator else None
+        first_word = re.search(ROLE_START, separator[0]) if separator else None
         left = (
             (separator.start() + first_word.start())
             if separator and first_word
@@ -200,8 +206,11 @@ def appointment_mentions(fragment: str, org: str | None, title: str) -> Iterator
         right = next(
             (boundary.start() for boundary in breaks if boundary.start() >= end), len(fragment)
         )
-        continuation = separator is not None and (separator[0] == "、" or first_word is not None)
-        if not continuation and re.match(r"\s*(?:与|会同|陪同|同(?!时))", fragment[left:right]):
+        continuation = separator is not None and (
+            separator[0] == "、"
+            or (first_word is not None and re.fullmatch(CO_APPOINTMENT, first_word[0]) is not None)
+        )
+        if not continuation and re.match(rf"\s*{OTHER_SUBJECT}", fragment[left:right]):
             continue
         if org is None:
             yield Appointment(
@@ -286,12 +295,11 @@ def dates_at_appointment(
 
     starts, ends = endpoints(mention.text)
     shared_starts, shared_ends = endpoints(mention.shared_dates)
-    ongoing = any(word in mention.text for word in OPEN_END) or (
-        not ends and any(word in mention.shared_dates for word in OPEN_END)
-    )
+    local_ongoing = any(word in mention.text for word in OPEN_END)
+    ongoing = local_ongoing or (not ends and any(word in mention.shared_dates for word in OPEN_END))
     return (
         supported(start, starts or shared_starts)
-        and supported(end, ends or shared_ends)
+        and supported(end, ends if local_ongoing else ends or shared_ends)
         and (not current or ongoing)
     )
 
