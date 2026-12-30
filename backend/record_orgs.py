@@ -177,11 +177,14 @@ def change_org(request: Request, identifier: str, changes: dict, skip_recompute:
         if not changes:
             return old
         data = parse(OrgInput, {**{k: v for k, v in old.items() if k != "id"}, **changes})
-        seeds = lineage_seeds(conn, old["lineage_group_id"], data.lineage_group_id)
-        affected = None if skip_recompute else affected_officials(conn, seeds | {identifier})
+        seeds = lineage_seeds(conn, old["lineage_group_id"], data.lineage_group_id) | {identifier}
+        refresh = not skip_recompute or bool(changes.keys() & {"node_type", "region_id"})
+        affected = affected_officials(conn, seeds) if refresh else None
         write_org(conn, identifier, data, update=True, replace_aliases="aliases" in changes)
         if affected is not None:
-            facts_changed(conn, affected | affected_officials(conn, seeds | {identifier}))
+            facts_changed(
+                conn, affected | affected_officials(conn, seeds), skip_recompute=skip_recompute
+            )
         return org_row(conn, identifier)
 
 

@@ -154,8 +154,7 @@ def create_tenure(request: Request, identifier: str, payload: dict, skip_recompu
         official_row(conn, identifier)
         tenure_id = new_id()
         write_tenure(conn, identifier, tenure_id, payload, manual=True)
-        if not skip_recompute:
-            facts_changed(conn, {identifier})
+        facts_changed(conn, {identifier}, skip_recompute=skip_recompute)
         return tenure_row(conn, identifier, tenure_id)
 
 

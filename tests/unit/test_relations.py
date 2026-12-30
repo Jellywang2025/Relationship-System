@@ -31,7 +31,7 @@ def test_deferred_tenures_match_immediate_recompute(instance, immediate_params):
         instance.login(client)
         assert client.post(rebuild, headers={"Origin": "https://other.test"}).status_code == 403
 
-        def write_pair(label, params, expected_rank):
+        def write_pair(label, params):
             office = post(client, "/orgs", name=f"合成机构{label}", node_type="org")["id"]
             people = []
             for role in ("甲", "乙"):
@@ -53,16 +53,16 @@ def test_deferred_tenures_match_immediate_recompute(instance, immediate_params):
                 (stored,) = saved["tenures"]
                 assert stored["id"] == tenure.json()["id"]
                 assert (stored["start_ym"], stored["end_ym"]) == (202001, 202012)
-                assert saved["highest_rank_level"] == expected_rank
+                assert saved["highest_rank_level"] == 4
                 people.append(person)
             return people
 
         def edges(people):
             return read(client, f"/officials/{people[0]}/relations")["items"]
 
-        immediate = write_pair("即时", immediate_params, 4)
+        immediate = write_pair("即时", immediate_params)
         (reference,) = edges(immediate)
-        deferred = write_pair("延迟", {"skip_recompute": "true"}, 0)
+        deferred = write_pair("延迟", {"skip_recompute": "true"})
         assert edges(deferred) == []
         assert client.post(rebuild).status_code == 204
         (rebuilt,) = edges(deferred)
@@ -70,7 +70,6 @@ def test_deferred_tenures_match_immediate_recompute(instance, immediate_params):
         for field in ("tier", "composite_score", "matched_rules"):
             assert rebuilt[field] == reference[field]
         assert edges(immediate) == [reference]
-        assert read(client, f"/officials/{deferred[0]}")["highest_rank_level"] == 4
 
 
 def test_deferred_profile_and_school_writes_wait_for_recompute(instance):
@@ -123,6 +122,35 @@ def test_deferred_profile_and_school_writes_wait_for_recompute(instance):
             frozenset((first, other)) for other in (second, third_id, fourth)
         }
         assert {edge["composite_score"] for edge in edges} == {35}
+
+
+def test_deferred_tenures_preserve_region_reference_validation(instance):
+    with instance.client() as client:
+        instance.login(client)
+        region = post(client, "/orgs", name="合成市", node_type="region", region_level="city")["id"]
+        person = post(client, "/officials", name="合成档案")["id"]
+        for title in ("演练主职", "演练兼任"):
+            result = client.post(
+                f"/api/officials/{person}/tenures",
+                params={"skip_recompute": "true"},
+                json={"org_node_id": region, "title": title, "start_ym": 202001, "end_ym": 202012},
+            )
+            assert result.status_code == 201
+        result = client.patch(
+            f"/api/orgs/{region}", json={"node_type": "org", "region_level": None}
+        )
+        assert result.status_code == 409
+        assert read(client, f"/orgs/{region}")["node_type"] == "region"
+
+        other = post(client, "/orgs", name="合成乙市", node_type="region", region_level="city")[
+            "id"
+        ]
+        moved = client.patch(
+            f"/api/orgs/{region}", params={"skip_recompute": "true"}, json={"region_id": other}
+        )
+        assert moved.status_code == 200
+        (group,) = read(client, f"/officials/{person}")["tenure_groups"]
+        assert group["primary_region_id"] == other
 
 
 def test_home_summary_counts_derived_pairs_with_overrides_and_stable_limit(instance):

@@ -21,12 +21,19 @@ from backend.records_models import (
     parse,
 )
 from backend.relations import recompute
+from backend.relations_tenure import refresh_groups
 
 TENURE_FLAGS = ("is_current", "is_concurrent", "is_acting", "is_manually_edited")
 
 
-def facts_changed(conn: sqlite3.Connection, official_ids: set[str]) -> None:
-    recompute(conn, official_ids)
+def facts_changed(
+    conn: sqlite3.Connection, official_ids: set[str], *, skip_recompute: bool = False
+) -> None:
+    if skip_recompute:
+        # 机构引用校验依赖任期组。延迟关系推演时仍需维护局部任期组。
+        refresh_groups(conn, official_ids, current_month())
+    else:
+        recompute(conn, official_ids)
 
 
 def official_row(conn: sqlite3.Connection, identifier: str) -> dict:
