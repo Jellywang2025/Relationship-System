@@ -7,8 +7,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from backend.db import write_db
 from backend.records_models import month_index
-from backend.relations import relation_snapshot
+from backend.relations import recompute, relation_snapshot
 from backend.relations_rules import TIERS, composite_score
 
 router = APIRouter(prefix="/api")
@@ -304,6 +305,12 @@ class RelationReader:
 Tier = Annotated[int, Query(ge=1, le=3)]
 Depth = Annotated[int, Query(ge=1, le=2)]
 Hops = Annotated[int, Query(ge=1, le=3)]
+
+
+@router.post("/relations/recompute", status_code=204)
+def recompute_relations(request: Request):
+    with write_db(request) as conn:
+        recompute(conn, set(), force=True)
 
 
 @router.get("/relations/summary")
