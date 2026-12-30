@@ -470,30 +470,43 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
         const original = window.fetch;
         let releasePage = () => {};
         let releaseSkip = () => {};
+        let pageRequested = false;
+        let pageStatus: number | undefined;
         let skipStatus: number | undefined;
         const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
         const skipGate = new Promise<void>((resolve) => { releaseSkip = resolve; });
         window.fetch = async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-          if (url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100") await pageGate;
+          const nextPage = url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100";
+          const holdNextPage = nextPage && !pageRequested;
+          if (nextPage && pageRequested) await skipGate;
+          if (holdNextPage) pageRequested = true;
           const response = await original.call(window, input, init);
+          if (holdNextPage) {
+            pageStatus = response.status;
+            await pageGate;
+          }
           if (url.pathname === skip) {
             skipStatus = response.status;
             await skipGate;
           }
           return response;
         };
-        return { releasePage, releaseSkip, skipStatus: () => skipStatus, restore: () => { window.fetch = original; } };
+        return {
+          releasePage, releaseSkip,
+          pageStatus: () => pageStatus, skipStatus: () => skipStatus,
+          restore: () => { window.fetch = original; },
+        };
       }, skipPath);
       try {
         await page.getByRole("button", { name: "下一页", exact: true }).click();
-        const sent = page.waitForRequest((request) => new URL(request.url()).pathname === skipPath, { timeout: 12_000 });
+        // 跳过会改变跨页排序。先拿到跳过前的分页快照，再暂扣两条响应。
+        await expect.poll(() => gates.evaluate((pending) => pending.pageStatus())).toBe(200);
         await page.getByRole("button", { name: "跳过此条", exact: true }).click();
-        await sent;
-        await gates.evaluate((pending) => pending.releasePage());
-        await expect(latest).toHaveAttribute("aria-pressed", "true");
         await expect.poll(() => gates.evaluate((pending) => pending.skipStatus())).toBe(200);
         expect(await read(page, `ingestion/tasks/${taskId}`)).toMatchObject({ id: taskId, status: "skipped" });
+        await gates.evaluate((pending) => pending.releasePage());
+        await expect(latest).toHaveAttribute("aria-pressed", "true");
         await gates.evaluate((pending) => pending.releaseSkip());
         await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeEnabled();
         await expect(latest).toHaveAttribute("aria-pressed", "true");
