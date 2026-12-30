@@ -108,6 +108,10 @@ PROFILE_DELIMITERS = r"\s，,、；;。！!？?：:（）()"
 SCHOOL_PREFIX = r"(?:就读(?:于)?|毕业(?:于)?|考入|入读|(?:毕业)?院校\s*[:：]|学校\s*[:：])"
 SCHOOL_SUFFIX = r"(?:就读|毕业|在读|攻读|学历|学籍|专业学习)"
 SCHOOL_NAME_END = r"(?!\s*(?:的\s*)?(?:附属|附设|附中|附小))"
+COMPACT_SCHOOL_ENDINGS = ("大学", "学院", "学校", "党校", "职校", "高专")
+COMPACT_EDUCATION_LEVELS = frozenset(
+    {"中专", "大专", "专科", "大学专科", "本科", "大学本科", "研究生", "硕士研究生", "博士研究生"}
+)
 EDUCATION_YEAR_SUFFIX = r"(?:\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?)?"
 EDUCATION_YEAR_RANGE = re.compile(
     rf"(?<!\d)(\d{{4}}){EDUCATION_YEAR_SUFFIX}\s*(?:至|到|[-—–－～~])\s*"
@@ -153,6 +157,23 @@ def education_quote_supported(row: Education, quote: str | None, raw: str) -> bo
     if not quote or quote not in raw:
         return False
     school = re.escape(row.school) + SCHOOL_NAME_END
+    if (
+        row.major
+        and row.degree
+        and row.degree in COMPACT_EDUCATION_LEVELS
+        and row.school.endswith(COMPACT_SCHOOL_ENDINGS)
+    ):
+        # 简历可直接列明院校、专业和学历。原文句界防止摘录跳过「攻读」或截去「在读」。
+        compact = (
+            rf"(?<![^，,。；;！!？?\r\n])\s*"
+            rf"({school}{re.escape(row.major)}专业{re.escape(row.degree)})"
+            rf"(?=\s*(?:\Z|[。；;！!？?]))"
+        )
+        if any(
+            phrase in quote and education_years_supported(row, phrase)
+            for phrase in re.findall(compact, raw)
+        ):
+            return True
     # 从整份原文判定名称边界，避免摘录截去紧跟母体校名的附属学校。
     school_mentions = re.findall(
         rf"{SCHOOL_PREFIX}\s*{school}"

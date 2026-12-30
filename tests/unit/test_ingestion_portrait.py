@@ -5,7 +5,8 @@ from hashlib import sha256
 import pytest
 
 from backend.ingestion import process_next
-from tests.unit.test_ingestion import TASKS, details, post, reply, setup_model
+from tests.unit.test_ingestion import RAW as ORIGINAL_TENURES
+from tests.unit.test_ingestion import TASKS, details, fixture_draft, post, reply, setup_model
 from tests.unit.test_ingestion import offline as offline
 
 NAME = "余澄霁"
@@ -24,6 +25,9 @@ EVIDENCE = {
     "hometown_quote": HOME_QUOTE,
     "education_quotes": [EDUCATION_QUOTE],
 }
+ORIGINAL_EDUCATION_QUOTE = "兰岫学院历史专业本科"
+ORIGINAL_PORTRAIT = "沈汐如，女，汉族，兰岫市人，兰岫学院历史专业本科。" + ORIGINAL_TENURES
+ORIGINAL_EDUCATION = {"school": "兰岫学院", "major": "历史", "degree": "本科"}
 
 
 def draft_with_portrait():
@@ -65,6 +69,148 @@ def region(client, name):
     return post(
         client, "/api/orgs", {"name": name, "node_type": "region", "region_level": "county"}
     )["id"]
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["draft", "manual"])
+def test_original_compact_education_reaches_archive(instance, offline, manual):
+    draft = fixture_draft()
+    draft["official"].update(
+        gender="女",
+        gender_quote="女",
+        ethnicity="汉族",
+        ethnicity_quote="汉族",
+        hometown_text="兰岫市",
+        hometown_quote="兰岫市人",
+    )
+    if not manual:
+        draft["official"]["education"] = [
+            {**ORIGINAL_EDUCATION, "source_quote": ORIGINAL_EDUCATION_QUOTE}
+        ]
+    seen = offline(lambda _: reply(draft))
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        home = post(
+            client, "/api/orgs", {"name": "兰岫市", "node_type": "region", "region_level": "city"}
+        )["id"]
+        task = queue(client, ORIGINAL_PORTRAIT)
+        assert task["status"] == "pending_review", task
+        assert len(seen) == 1
+        assert json.loads(seen[0].content)["messages"][1]["content"] == ORIGINAL_PORTRAIT
+        draft_review = task["draft"]
+        official = draft_review["official"]
+        assert official["hometown_region_id"] is None
+        assert [node["id"] for node in draft_review["hometown_choices"]] == [home]
+        official["hometown_region_id"] = home
+        body = {"revision": task["revision"], "decision": "new", "official": official}
+        if manual:
+            assert official["education"] == []
+            official["education"] = [ORIGINAL_EDUCATION]
+            body["profile_evidence"] = {
+                **draft_review["profile_evidence"],
+                "education_quotes": [ORIGINAL_EDUCATION_QUOTE],
+            }
+        else:
+            assert draft_review["profile_evidence"]["education_quotes"] == [
+                ORIGINAL_EDUCATION_QUOTE
+            ]
+            assert {key: official["education"][0][key] for key in ORIGINAL_EDUCATION} == (
+                ORIGINAL_EDUCATION
+            )
+        saved = post(client, commit_url(task), body)
+        assert saved["status"] == "committed"
+        archive = client.get("/api/officials/" + saved["official_id"]).json()
+        assert archive["gender"] == "女"
+        assert archive["ethnicity"] == "汉族"
+        assert archive["hometown_region_id"] == home
+        assert archive["education"] == [
+            {**ORIGINAL_EDUCATION, "start_year": None, "end_year": None}
+        ]
+        assert len(archive["tenures"]) == 2
+        assert {row["title"]: row["raw_org_name"] for row in archive["tenures"]} == {
+            "联络科科长": "兰岫市委办",
+            "副局长": "兰岫市档案局",
+        }
+        assert {
+            (
+                row["title"],
+                row["start_ym"],
+                row["end_ym"],
+                row["start_precision"],
+                row["end_precision"],
+            )
+            for row in archive["tenures"]
+        } == {
+            ("联络科科长", 201401, 201612, "year", "year"),
+            ("副局长", 201702, 202003, "month", "month"),
+        }
+
+
+@pytest.mark.parametrize(
+    ("source_phrase", "quote", "education"),
+    [
+        (ORIGINAL_EDUCATION_QUOTE + "在读", ORIGINAL_EDUCATION_QUOTE, ORIGINAL_EDUCATION),
+        (ORIGINAL_EDUCATION_QUOTE + "，尚未毕业", ORIGINAL_EDUCATION_QUOTE, ORIGINAL_EDUCATION),
+        ("攻读" + ORIGINAL_EDUCATION_QUOTE, ORIGINAL_EDUCATION_QUOTE, ORIGINAL_EDUCATION),
+        ("兰岫学院中国历史专业本科", "兰岫学院中国历史专业本科", ORIGINAL_EDUCATION),
+        (
+            ORIGINAL_EDUCATION_QUOTE,
+            ORIGINAL_EDUCATION_QUOTE,
+            {**ORIGINAL_EDUCATION, "school": "兰岫", "major": "学院历史"},
+        ),
+        (
+            ORIGINAL_EDUCATION_QUOTE,
+            ORIGINAL_EDUCATION_QUOTE,
+            {**ORIGINAL_EDUCATION, "degree": "学士"},
+        ),
+        (
+            ORIGINAL_EDUCATION_QUOTE,
+            ORIGINAL_EDUCATION_QUOTE,
+            {**ORIGINAL_EDUCATION, "start_year": 2010},
+        ),
+    ],
+    ids=[
+        "clipped-ending",
+        "unfinished-after-comma",
+        "clipped-opening",
+        "different-major",
+        "incomplete-school-name",
+        "no-degree-inference",
+        "no-year-inference",
+    ],
+)
+def test_compact_education_requires_the_complete_explicit_phrase(
+    instance, offline, source_phrase, quote, education
+):
+    raw = ORIGINAL_PORTRAIT.replace(ORIGINAL_EDUCATION_QUOTE, source_phrase)
+    draft = fixture_draft()
+    offline(
+        lambda _: reply(
+            {
+                **draft,
+                "official": {
+                    **draft["official"],
+                    "education": [{**education, "source_quote": quote}],
+                },
+            }
+        )
+    )
+    with instance.client() as client:
+        assert instance.login(client).is_success
+        setup_model(client)
+        assert queue(client, raw)["status"] == "failed"
+        offline(lambda _: reply(draft))
+        task = queue(client, raw)
+        body = {
+            "revision": task["revision"],
+            "decision": "new",
+            "official": {"name": draft["official"]["name"], "education": [education]},
+            "profile_evidence": {"education_quotes": [quote]},
+        }
+        rejected = client.post(commit_url(task), json=body)
+        assert rejected.status_code == 422
+        assert "教育资料" in rejected.json()["detail"]
+        assert client.get("/api/officials").json()["items"] == []
 
 
 def test_extracted_public_portrait_is_reviewable_and_reaches_new_archive(instance, offline):
