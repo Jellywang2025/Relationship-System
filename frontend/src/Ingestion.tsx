@@ -1,8 +1,9 @@
 import { ClipboardCheck, ExternalLink, Plus } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { explain, jsonBody, requestJson } from "./api";
 import { IngestionReview } from "./IngestionReview";
+import { ImeForm, ImeTextarea } from "./ime";
 import {
   active, ingestion, sourceTypes, statuses, taskName, taskPath, type Detail, type Task,
   type TaskList,
@@ -15,6 +16,7 @@ import "./ingestion.css";
 type Mode = "single" | "batch" | "paste";
 type BatchResult = { id: string; items: Task[] };
 type BatchEntry = { input_name: string; input_hint: string | null };
+type TaskSelection = { id: string; manual?: true };
 const modes: Record<Mode, string> = {
   single: "单人姓名采集", batch: "批量名单建库", paste: "直接粘贴文本 / 上传文件",
 };
@@ -73,7 +75,7 @@ function Entry({
     }
   }
 
-  return <form className="ingest-entry" onSubmit={submit}>
+  return <ImeForm className="ingest-entry" onSubmit={submit}>
     {mode === "single" && <>
       <label className="ingest-check"><input type="checkbox" checked={urlMode}
         onChange={(event) => setUrlMode(event.target.checked)} />使用百科词条链接</label>
@@ -83,8 +85,8 @@ function Entry({
       <p className="muted">按姓名优先查询维基百科，确切标题缺失时转查百度百科。</p>
     </>}
     {mode === "batch" && <>
-      <label>名单<textarea rows={4} maxLength={52000} placeholder="每行一人，可写「姓名，地区或职务」"
-        required value={names} onChange={(event) => { setNames(event.target.value); setBatch(undefined); }} /></label>
+      <label>名单<ImeTextarea rows={4} maxLength={52000} placeholder="每行一人，可写「姓名，地区或职务」"
+        required value={names} onValueChange={(value) => { setNames(value); setBatch(undefined); }} /></label>
       {batch && <section aria-label="名单预览" className="ingest-batch-preview">
         <strong>去重后 {batch.length} 人</strong>
         <ul>{batch.map((entry, index) => <li key={index}>{entry.input_name}
@@ -105,13 +107,13 @@ function Entry({
     <button className="button primary" disabled={busy || pending}>
       {pending ? "正在提交…" : mode === "batch" ? batch ? "确认加入队列" : "预览去重名单" : "加入采集队列"}
     </button>
-  </form>;
+  </ImeForm>;
 }
 
 function PasteForTask({ task, submit, busy }: {
   task: Detail; submit: (action: string, body?: object) => void; busy: boolean;
 }) {
-  return <form className="ingest-entry" onSubmit={(event) => {
+  return <ImeForm className="ingest-entry" onSubmit={(event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     submit("paste", { input_raw_text: form.get("raw"), source_url: task.paste_url });
@@ -119,7 +121,7 @@ function PasteForTask({ task, submit, busy }: {
     <label>粘贴公开履历原文<textarea name="raw" rows={6} required maxLength={100000} /></label>
     <p className="muted">抽取会将公开原文发送给已配置的模型。</p>
     <button className="button primary" disabled={busy}>提交原文并解析</button>
-  </form>;
+  </ImeForm>;
 }
 
 function ReviewReceipt({ official, name }: { official: string; name: string }) {
@@ -138,22 +140,25 @@ export function Ingestion() {
   const paste = parameters.get("mode") === "paste";
   const official = parameters.get("official") || undefined;
   const [mode, setMode] = useState<Mode>(paste ? "paste" : "batch");
-  const [editing, setEditing] = useState(paste);
+  const [editing, setEditing] = useState<boolean | undefined>(paste ? true : undefined);
   const [receipt, setReceipt] = useState<{ task: string; official: string; name: string }>();
   const [list, setList] = useState<TaskList>();
   const [batch, setBatch] = useState<string>();
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<string>();
+  const loadedOffset = useRef(0);
+  const [selection, setSelection] = useState<TaskSelection>();
   const [detail, setDetail] = useState<Detail>();
   const [loadError, setLoadError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manual, setManual] = useState(false);
   const [sequence, refresh] = useState(0);
+  const selected = selection?.id;
+  const manual = selection?.manual;
   const current = list?.items.find((item) => item.id === selected);
   const revision = current?.revision;
   const state = current?.status;
+  const selectedOutsidePage = Boolean(list && selected && !current);
   const update = () => refresh((value) => value + 1);
 
   useEffect(() => {
@@ -167,9 +172,16 @@ export function Ingestion() {
         });
         if (controller.signal.aborted) return;
         setList(result);
+        setEditing((current) => current ?? (result.items.length === 0));
         setLoadError("");
-        setSelected((currentId) => result.items.some((item) => item.id === currentId) ? currentId :
-          (result.items.find((item) => item.status === "pending_review") ?? result.items[0])?.id);
+        // 新进件可能把当前任务挤出本页。只有主动切页才按列表重新选取任务。
+        const changedPage = offset !== loadedOffset.current;
+        loadedOffset.current = offset;
+        setSelection((previous) => {
+          if (previous && (!changedPage || result.items.some((item) => item.id === previous.id))) return previous;
+          const next = result.items.find((item) => item.status === "pending_review") ?? result.items[0];
+          return next && { id: next.id };
+        });
       } catch (failure) {
         if (!controller.signal.aborted) setLoadError(explain(failure));
       }
@@ -181,21 +193,36 @@ export function Ingestion() {
 
   useEffect(() => {
     if (!selected) return;
+    const path = taskPath(selected);
     const controller = new AbortController();
+    let timer: number | undefined;
     setDetailError("");
-    void requestJson<Detail>(taskPath(selected), { signal: controller.signal }).then((task) => {
-      if (!controller.signal.aborted) setDetail(task);
-    }).catch((failure) => {
-      if (!controller.signal.aborted) setDetailError(explain(failure));
-    });
-    return () => controller.abort();
-  }, [selected, revision, state, sequence]);
+    async function loadDetail() {
+      try {
+        const task = await requestJson<Detail>(path, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setDetail(task);
+        setDetailError("");
+      } catch (failure) {
+        if (!controller.signal.aborted) setDetailError(explain(failure));
+      } finally {
+        if (selectedOutsidePage && !controller.signal.aborted) timer = window.setTimeout(loadDetail, 1800);
+      }
+    }
+    void loadDetail();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [selected, revision, state, sequence, selectedOutsidePage]);
 
   const task = detail?.id === selected ? detail : undefined;
   const counts = list?.counts ?? {};
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   const activeCount = (counts.queued ?? 0) + (counts.fetching ?? 0) + (counts.extracting ?? 0);
   const waiting = list?.items.find((item) => item.id !== selected && item.status === "pending_review");
+
+  function changePage(nextOffset: number) {
+    setOffset(nextOffset);
+    setError("");
+  }
 
   async function action(name: string, body: object = {}) {
     if (!task || busy) return;
@@ -206,8 +233,11 @@ export function Ingestion() {
       if (name === "commit" && updated.official_id) {
         setReceipt({ task: updated.id, official: updated.official_id, name: taskName(updated) });
       }
-      setManual(false);
-      if ((name === "commit" || name === "skip") && waiting) setSelected(waiting.id);
+      setSelection((previous) => {
+        if (previous?.id !== task.id) return previous;
+        if ((name === "commit" || name === "skip") && waiting) return { id: waiting.id };
+        return previous.manual ? { id: task.id } : previous;
+      });
       update();
     } catch (failure) {
       setError(explain(failure));
@@ -232,13 +262,15 @@ export function Ingestion() {
         <span className="ingest-count alert">待人工核对 {counts.pending_review ?? 0}</span>
         <span className="ingest-count risk">待粘贴 {counts.manual_paste_required ?? 0}</span>
         <span className="ingest-count running">处理中 {activeCount}</span>
-        <button className="button primary" type="button" onClick={() => { setMode("batch"); setEditing(!editing); }}>
+        <button className="button primary" type="button" onClick={() => {
+          setMode("batch"); setEditing(true);
+        }}>
           <Plus size={16} aria-hidden="true" /> 新建批次 / 粘贴名单
         </button>
       </div>
-      {(editing || (list && total === 0)) && <Entry key={mode} mode={mode} official={official} add={(item) => {
+      {editing && <Entry key={mode} mode={mode} official={official} add={(item) => {
         setEditing(false); setBatch(item.batch_id ?? undefined); setOffset(0);
-        setSelected(item.id); setManual(false); update();
+        setSelection({ id: item.id }); update();
       }} error={setError} busy={busy} />}
     </header>
     {receipt && <ReviewReceipt key={receipt.task} official={receipt.official} name={receipt.name} />}
@@ -248,15 +280,17 @@ export function Ingestion() {
       <strong>核对队列</strong>
       <div className="ingest-queue-items">{list.items.map((item) => <button className="ingest-pill" key={item.id} type="button"
         aria-pressed={item.id === selected} data-status={item.status} disabled={busy}
-        onClick={() => { setSelected(item.id); setError(""); setManual(false); }}>
+        onClick={() => {
+          setSelection((previous) => previous?.id === item.id ? previous : { id: item.id }); setError("");
+        }}>
         {taskName(item)} · {statuses[item.status]}
       </button>)}</div>
     </div>}
     {total > 100 && <div className="ingest-pagination">
-      <button className="button secondary" disabled={offset === 0}
-        onClick={() => setOffset(Math.max(0, offset - 100))}>上一页</button>
-      <button className="button secondary" disabled={offset + 100 >= total}
-        onClick={() => setOffset(offset + 100)}>下一页</button>
+      <button className="button secondary" disabled={busy || offset === 0}
+        onClick={() => changePage(Math.max(0, offset - 100))}>上一页</button>
+      <button className="button secondary" disabled={busy || offset + 100 >= total}
+        onClick={() => changePage(offset + 100)}>下一页</button>
     </div>}
     {selected && !task && !detailError && <p role="status">正在读取任务…</p>}
     {task && <div className="ingest-workbench">
@@ -308,7 +342,7 @@ export function Ingestion() {
                 {task.status === "failed" && <>
                   <button className="button secondary" disabled={busy} onClick={() => void action("retry")}>重试</button>
                   {task.source && <button className="button primary" disabled={busy}
-                    onClick={() => setManual(true)}>手工核对入库</button>}
+                    onClick={() => setSelection({ id: task.id, manual: true })}>手工核对入库</button>}
                 </>}
               </div>}
           </div>}

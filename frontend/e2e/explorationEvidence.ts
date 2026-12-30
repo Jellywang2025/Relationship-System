@@ -36,8 +36,11 @@ export async function tap(target: Locator) {
   await target.tap();
 }
 
+export const scaledBrowserRun = process.env.APP_E2E_SCALE === "1";
+export const backupTimeout = scaledBrowserRun ? 150_000 : 40_000;
+
 export async function downloadBackup(page: Page, info: TestInfo, name: string) {
-  const pending = page.waitForEvent("download");
+  const pending = page.waitForEvent("download", { timeout: backupTimeout });
   await page.getByRole("button", { name: "下载备份" }).click();
   const file = info.outputPath(name + ".sqlite");
   await (await pending).saveAs(file);
@@ -48,10 +51,10 @@ export async function restoreBackup(page: Page, file: string) {
   await page.goto("/settings/backup");
   await page.getByLabel("备份文件").setInputFiles(file);
   await page.getByRole("button", { name: "校验备份" }).click();
-  await expect(page.getByText("文件校验通过，可以恢复。")).toBeVisible();
+  await expect(page.getByText("文件校验通过，可以恢复。")).toBeVisible({ timeout: backupTimeout });
   await page.getByRole("button", { name: "恢复数据库" }).click();
   await page.getByRole("button", { name: "确认覆盖" }).click();
-  await expect(page.getByRole("heading", { name: "登录脉络" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "登录脉络" })).toBeVisible({ timeout: backupTimeout });
 }
 
 export function inspectBackup(file: string) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { explain, jsonBody, requestJson } from "./api";
 import { Feedback } from "./Workspace";
+import { ImeForm, ImeTextarea } from "./ime";
 
 export type Items<T> = { items: T[] };
 export type Org = {
@@ -157,9 +158,8 @@ export function NameList({ name, title, initial }: { name: string; title: string
     <legend>{title}</legend>
     <input type="hidden" name={name} value={JSON.stringify(entries.map(({ value }) => value))} />
     {entries.map(({ key, value }, index) => <div className="name-entry" key={key}>
-      <textarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
-        onChange={(event) => {
-          const next = event.target.value;
+      <ImeTextarea rows={1} aria-label={`${title} ${index + 1}`} maxLength={256} value={value}
+        onValueChange={(next) => {
           setEntries((items) => items.map((entry) => entry.key === key ? { key, value: next } : entry));
         }} />
       <button type="button" className="button subtle" aria-label={`移除${title} ${index + 1}`}
@@ -203,11 +203,11 @@ export function RecordForm({ submit, children, button, busy, className = "form-g
     event.preventDefault();
     submit(new FormData(event.currentTarget), event.currentTarget);
   }
-  return <form className={className} onSubmit={handle}>
+  return <ImeForm className={className} onSubmit={handle}>
     <fieldset className="record-form-fields" disabled={busy}>
       {children}<div className="whole"><button className="button primary" disabled={busy}>{button}</button></div>
     </fieldset>
-  </form>;
+  </ImeForm>;
 }
 export function Loading({ busy, error }: { busy: boolean; error?: string }) {
   if (busy) return <p className="muted" role="status">正在读取…</p>;

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.use({ viewport: { width: 1280, height: 1024 } });
+
 async function signIn(page: Page) {
   await page.getByLabel("管理员账号").fill(process.env.APP_E2E_USERNAME ?? "");
   await page.getByLabel("密码", { exact: true }).fill(process.env.APP_E2E_PASSWORD ?? "");
@@ -46,6 +48,17 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
   await editor.getByRole("button", { name: "保存履历" }).click();
   await expect(page.getByText("合成档案主任", { exact: true })).toBeVisible();
   await expect.soft(page.locator(".dossier-heading")).toContainText("正厅级");
+  const extra = page.getByText("新增履历", { exact: true }).locator("..");
+  if (!await extra.getByLabel("职务或学习内容").isVisible()) await extra.locator("summary").first().click();
+  await extra.getByLabel("职务或学习内容").fill("待删除履历");
+  await extra.getByRole("button", { name: "添加履历" }).click();
+  const removable = page.getByText("待删除履历", { exact: true });
+  await removable.click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("details.tenure-item").filter({ has: removable }).getByRole("button", { name: "删除履历" }).click();
+  await expect(removable).toHaveCount(0);
+  const partner = await page.request.post("/api/officials", { data: { name: "演练人物乙" } });
+  expect(partner.ok()).toBeTruthy();
 
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
@@ -66,6 +79,12 @@ test("录入机构和档案，并在手机研判后通过时光机查询同一�
 
     await page.getByRole("button", { name: "私有研判" }).click();
     await expect(page.getByRole("paragraph").filter({ hasText: "移动端合成研判证据" })).toBeVisible();
+    await page.getByText("新增人工关系", { exact: true }).click();
+    await page.getByRole("combobox", { name: "关联人物", exact: true }).selectOption({ label: "演练人物乙" });
+    await page.getByRole("combobox", { name: "关系类型", exact: true }).selectOption("colleague_team");
+    await page.getByLabel("人工备注", { exact: true }).fill("任职资料交叉核验。");
+    await page.getByRole("button", { name: "建立关系" }).click();
+    await expect(page.getByText("演练人物乙 · 搭班子 · 待查证")).toBeVisible();
     await page.getByRole("link", { name: "时光机" }).click();
     await page.getByLabel("机构或行政区划").selectOption({ label: "浏览器合成档案馆" });
     await page.getByLabel("起始年月").fill("2015-01");
@@ -214,4 +233,15 @@ test("合并冲突的提示留在合并操作，编辑草稿仍可继续", async
   await page.getByRole("button", { name: "编辑属性" }).click();
   await expect(draft).toHaveValue("待保存的机构草稿");
   await expect(message).toBeHidden();
+  await page.getByLabel("历史沿革组").fill("历史分组乙");
+  await page.getByRole("button", { name: "添加别名" }).click();
+  await page.getByRole("textbox", { name: "别名 1" }).fill("原沿革甲");
+  await page.getByRole("button", { name: "保存机构" }).click();
+  await expect(page.getByRole("region", { name: "机构属性" }).getByRole("heading", { name: "待保存的机构草稿" })).toBeVisible();
+  await page.getByRole("button", { name: "合并或删除" }).click();
+  await page.getByLabel("保留的目标机构").selectOption({ label: "沿革核验乙" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "合并到目标" }).click();
+  await expect(page.getByRole("region", { name: "机构属性" }).getByRole("heading", { name: "沿革核验乙" })).toBeVisible();
+  await expect(page.getByText("原沿革甲", { exact: true })).toBeVisible();
 });

@@ -2,6 +2,7 @@ import { ArrowRight, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { ApiError, explain, jsonBody, requestJson } from "./api";
 import { Brand, Feedback } from "./Workspace";
+import { ImeForm } from "./ime";
 
 export interface User {
   username: string;
@@ -57,7 +58,7 @@ export function Login({ signedIn, notice }: { signedIn: (user: User) => void; no
         <span className="cover-lock"><ShieldCheck size={18} aria-hidden="true" /> 私有工作空间</span>
       </section>
       <section className="login-pane">
-        <form onSubmit={submit} className="panel login-form">
+        <ImeForm onSubmit={submit} className="panel login-form">
           <h2>登录脉络</h2>
           <p className="muted">使用管理员账号进入知识库。</p>
           <Feedback error={error} status={notice} />
@@ -77,7 +78,7 @@ export function Login({ signedIn, notice }: { signedIn: (user: User) => void; no
             {busy ? "正在登录…" : remaining > 0 ? `${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒后重试` : "登录"}
             <ArrowRight size={19} aria-hidden="true" />
           </button>
-        </form>
+        </ImeForm>
       </section>
     </main>
   );

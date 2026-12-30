@@ -2,6 +2,7 @@ import { CalendarRange, GitCompareArrows } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { EdgeBadges, RelationActions, RelationEvidence } from "./RelationEvidence";
+import { PersonPicker } from "./PersonPicker";
 import { Loading, type Items, useLoad } from "./recordUi";
 import {
   comparisonUrl, edgeCaption, edgeKey, type Edge, type GraphPerson, type Network, otherId, tiers,
@@ -9,11 +10,6 @@ import {
 
 const GraphCanvas = lazy(() => import("./GraphCanvas"));
 type Window = { start: number; end: number };
-
-export function PeopleOptions({ people, empty = "请选择" }: { people: GraphPerson[]; empty?: string }) {
-  return <><option value="">{empty}</option>{people.map((person) =>
-    <option key={person.id} value={person.id}>{person.name}{person.current_title && " · " + person.current_title}</option>)}</>;
-}
 
 export function visibleGraph(network: Network, focus: string): Network {
   const byId = new Map(network.nodes.map((node) => [node.id, node]));
@@ -99,9 +95,7 @@ function GraphExplorer({ focus, people, compare, refocus }: {
 
   return <>
     <div className="panel graph-controls">
-      <label>中心人物<select value={focus} onChange={(event) => { if (event.target.value) refocus(event.target.value); }}>
-        <PeopleOptions people={people} />
-      </select></label>
+      <PersonPicker label="中心人物" value={focus} people={people} onValueChange={(id) => { if (id) refocus(id); }} />
       <div className="records-controls" aria-label="展开范围">{[1, 2].map((hops) =>
         <button className={"button " + (depth === hops ? "primary" : "secondary")} key={hops}
           aria-pressed={depth === hops} onClick={() => { setDepth(hops); setEdgePage(0); }}>{hops} 跳{hops === 1 ? "直连" : "扩展"}</button>)}

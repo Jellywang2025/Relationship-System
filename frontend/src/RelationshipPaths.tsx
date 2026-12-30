@@ -1,27 +1,11 @@
 import { ArrowLeftRight, Route } from "lucide-react";
 import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
-import { PeopleOptions } from "./GraphPage";
+import { ImeForm } from "./ime";
+import { PersonPicker } from "./PersonPicker";
 import { RelationEvidence } from "./RelationEvidence";
 import { Loading, type Items, useLoad } from "./recordUi";
 import { comparisonUrl, edgeCaption, edgeKey, edgeTone, type GraphPerson, type Path } from "./relationship";
-
-function PathPersonField({ label, value, people, change }: {
-  label: string; value: string; people: GraphPerson[]; change: (id: string) => void;
-}) {
-  const [text, setText] = useState("");
-  const query = text.trim().toLocaleLowerCase();
-  const matches = query ? people.filter((person) => person.id === value ||
-    `${person.name} ${person.current_title ?? ""}`.toLocaleLowerCase().includes(query)) : people;
-  return <div className="path-person-field">
-    <label>{label}<select required value={value} onChange={(event) => change(event.target.value)}>
-      <PeopleOptions people={matches} />
-    </select></label>
-    <details><summary>按姓名筛选</summary>
-      <input type="search" aria-label={`筛选${label}`} value={text} onChange={(event) => setText(event.target.value)} />
-    </details>
-  </div>;
-}
 
 function PathResult({ path, index }: { path: Path; index: number }) {
   return <article className="panel stack path-result">
@@ -59,19 +43,21 @@ export function RelationshipPaths() {
     <header className="stack path-filters">
       <h2 className="section-heading">任意两人关系路径查询</h2>
       <Loading busy={people.busy} error={people.error} />
-      {people.data && <form className="path-form" onSubmit={(event) => {
+      {people.data && <ImeForm className="path-form" onSubmit={(event) => {
         event.preventDefault();
         const path = "/api/paths?" + new URLSearchParams({
           from_id: from, to_id: to, max_hops: String(maxHops), max_tier: String(maxTier),
         });
         if (query === path) result.refresh(); else setQuery(path);
       }}>
-        <PathPersonField label="起点人物" value={from} people={people.data.items} change={(id) => { setFrom(id); setQuery(null); }} />
+        <PersonPicker label="起点人物" value={from} people={people.data.items} required
+          onValueChange={(id) => { setFrom(id); setQuery(null); }} />
         <button className="button secondary path-swap" type="button" aria-label="交换起点与终点"
           disabled={!from && !to} onClick={() => { setFrom(to); setTo(from); setQuery(null); }}>
           <ArrowLeftRight size={16} aria-hidden="true" />
         </button>
-        <PathPersonField label="终点人物" value={to} people={people.data.items} change={(id) => { setTo(id); setQuery(null); }} />
+        <PersonPicker label="终点人物" value={to} people={people.data.items} required
+          onValueChange={(id) => { setTo(id); setQuery(null); }} />
         <label>最大跳数<select value={maxHops} onChange={(event) => { setMaxHops(Number(event.target.value)); setQuery(null); }}>
           <option value={2}>2 跳</option><option value={3}>3 跳</option>
         </select></label>
@@ -81,7 +67,7 @@ export function RelationshipPaths() {
         <button className="button primary" disabled={!from || !to || from === to || result.busy}>
           <Route size={16} aria-hidden="true" /> 查找最短路径
         </button>
-      </form>}
+      </ImeForm>}
       {from && from === to && <p className="medium-text">请选择两位不同的人物。</p>}
     </header>
     <div className="path-results stack">

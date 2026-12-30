@@ -1,10 +1,14 @@
 """真实 ASGI 应用，浏览器测试仅替换已知合成模型的最终 HTTP 传输。"""
 
 import json
+import os
+from time import perf_counter
 
 import httpx
 
+from backend.bootstrap import initialize_store
 from backend.main import create_server_app
+from scripts.performance_records import seed_database
 
 TEXT = (
     "贺澄仪，1971年8月生，青岚澄屿人。\n\n"
@@ -132,8 +136,9 @@ def offline_send(_transport, request: httpx.Request) -> httpx.Response:
         draft = SECOND_RESPONSE
     elif raw == PORTRAIT_TEXT:
         draft = PORTRAIT_RESPONSE
-    elif raw == "陆绮湉。":
-        draft = {"official": {"name": "陆绮湉", "name_quote": "陆绮湉"}, "tenures": []}
+    elif raw in {"陆绮湉。", "顾清沅。"}:
+        name = raw.removesuffix("。")
+        draft = {"official": {"name": name, "name_quote": name}, "tenures": []}
     else:
         raise httpx.ConnectError("合成模型没有对应文本")
     return httpx.Response(
@@ -152,4 +157,13 @@ def offline_send(_transport, request: httpx.Request) -> httpx.Response:
 
 def create_app():
     httpx.HTTPTransport.handle_request = offline_send
-    return create_server_app()
+    app = create_server_app()
+    if os.getenv("APP_E2E_SCALE") == "1":
+        started = perf_counter()
+        database = app.state.database
+        if database.path.exists():
+            raise RuntimeError("规模走查只允许写入新建的隔离测试库")
+        initialize_store(database, app.state.config)
+        seed_database()
+        print(f"E2E scale fixture ready in {perf_counter() - started:.1f}s", flush=True)
+    return app

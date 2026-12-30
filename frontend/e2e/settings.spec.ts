@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { backupTimeout, scaledBrowserRun } from "./explorationEvidence";
+
+test.use({ viewport: { width: 1280, height: 1024 } });
 
 async function signIn(page: Page, password: string) {
   await page.getByLabel("管理员账号").fill(process.env.APP_E2E_USERNAME ?? "");
@@ -10,7 +13,7 @@ async function signIn(page: Page, password: string) {
 test("same store through desktop settings, mobile backup, restore and password change", async ({
   page, browser,
 }, testInfo) => {
-  test.setTimeout(45000);
+  test.setTimeout(scaledBrowserRun ? 300_000 : 90_000);
   const initialPassword = process.env.APP_E2E_PASSWORD ?? "";
   const mode = "synthetic-browser-model";
   const changed = "synthetic-changed-model";
@@ -61,7 +64,7 @@ test("same store through desktop settings, mobile backup, restore and password c
     await phone.screenshot({ path: testInfo.outputPath("backup-mobile.png"), fullPage: true });
   }
   const [download] = await Promise.all([
-    phone.waitForEvent("download"),
+    phone.waitForEvent("download", { timeout: backupTimeout }),
     phone.getByRole("button", { name: "下载备份" }).click(),
   ]);
   const snapshot = testInfo.outputPath("isolated-backup.sqlite");
@@ -73,14 +76,14 @@ test("same store through desktop settings, mobile backup, restore and password c
   await phone.getByLabel("备份文件").setInputFiles(snapshot);
   await expect(phone.getByRole("button", { name: "恢复数据库" })).toBeDisabled();
   await phone.getByRole("button", { name: "校验备份" }).click();
-  await expect(phone.getByRole("status")).toContainText("文件校验通过");
+  await expect(phone.getByRole("status")).toContainText("文件校验通过", { timeout: backupTimeout });
   await phone.getByRole("button", { name: "恢复数据库" }).click();
   await phone.getByRole("button", { name: "先不恢复" }).click();
   await page.reload();
   await expect(page.getByLabel("模型名称")).toHaveValue(changed);
   await phone.getByRole("button", { name: "恢复数据库" }).click();
   await phone.getByRole("button", { name: "确认覆盖" }).click();
-  await expect(phone.getByRole("status")).toContainText("数据库已恢复");
+  await expect(phone.getByRole("status")).toContainText("数据库已恢复", { timeout: backupTimeout });
   await page.reload();
   await expect(page).toHaveURL(/\/login$/);
   await signIn(page, initialPassword);

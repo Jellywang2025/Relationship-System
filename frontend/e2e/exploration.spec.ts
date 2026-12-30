@@ -36,7 +36,7 @@ test.afterEach(async ({ page }, info) => {
 
 test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", async ({ page, browser }, info) => {
   test.skip(Boolean(process.env.APP_E2E_BASE_URL), "本用例会恢复整库，只允许自带合成响应的隔离服务。");
-  test.setTimeout(150_000);
+  test.setTimeout(process.env.APP_E2E_SCALE === "1" ? 600_000 : 150_000);
   await page.goto("/");
   await signIn(page);
   await read(page, "relations/summary");
@@ -223,9 +223,26 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await expect(page.getByRole("heading", { name: "路径 1 · 2 跳" })).toBeVisible();
   await page.getByText("第 1 跳证据 · 周谨宁 ↔ 林向衡").click();
   await expect(page.getByText("间隔 11 个月", { exact: true })).toBeVisible();
-  await page.getByText("第 2 跳证据 · 林向衡 ↔ 杜文舒").click();
-  await expect(page.getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
+  const secondProof = page.getByText("第 2 跳证据 · 林向衡 ↔ 杜文舒");
+  await secondProof.click();
+  await expect(secondProof.locator("..").getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
   await screenshot(page, "05-timemachine-path");
+  const nextContact = await create(page, "officials", { name: "何循远" });
+  await create(page, "manual-relations", {
+    official_a_id: c, official_b_id: nextContact, relation_type: "colleague_team", status: "confirmed", direction: "undirected",
+  });
+  await page.goto("/timeline");
+  await page.getByRole("combobox", { name: "起点人物", exact: true }).selectOption(a);
+  await page.getByRole("combobox", { name: "终点人物", exact: true }).selectOption(nextContact);
+  await page.getByLabel("最大跳数").selectOption("2");
+  await page.getByRole("button", { name: "查找最短路径" }).click();
+  await expect(page.getByText("此范围内没有可用的关系路径。")).toBeVisible();
+  await page.getByLabel("最大跳数").selectOption("3");
+  await page.getByRole("button", { name: "查找最短路径" }).click();
+  await expect(page.getByRole("heading", { name: "路径 1 · 3 跳" })).toBeVisible();
+  const thirdProof = page.getByText("第 3 跳证据 · 杜文舒 ↔ 何循远");
+  await thirdProof.click();
+  await expect(thirdProof.locator("..").getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
   await page.goto("/orgs");
   await page.getByRole("button", { name: /洛汀市委办公室/ }).click();
   await expect(page.getByText("市党务办公室", { exact: true }).filter({ visible: true })).toBeVisible();
@@ -277,7 +294,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await tap(phone.getByRole("button", { name: "保存笔记" }));
     await expect(phone.getByText("已记一笔")).toBeVisible();
     await tap(phone.getByRole("link", { name: "粘贴", exact: true }));
-    await phone.getByLabel("公开履历原文").fill(sampleText);
+    await phone.getByLabel("公开履历原文", { exact: true }).fill(sampleText);
     await tap(phone.getByRole("button", { name: "加入采集队列" }));
     await expect(phone.getByRole("button", { name: "周谨宁 · 待人工核对" })).toBeVisible({ timeout: 12000 });
     await noOverflow(phone);
@@ -326,7 +343,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     const colleague = await create(page, "officials", { name: "方景舟", current_title: "栖云省地方志馆馆员" });
     await tenure(colleague, chronicle, "馆员", 199801, 199912, 3, "staff");
     await page.getByRole("button", { name: "直接粘贴文本 / 上传文件" }).click();
-    await page.getByLabel("公开履历原文").fill(followupText);
+    await page.getByLabel("公开履历原文", { exact: true }).fill(followupText);
     await page.getByRole("button", { name: "加入采集队列" }).click();
     await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对" })).toHaveAttribute("aria-pressed", "true", { timeout: 12000 });
     await page.getByRole("radio", { name: /合并至 周谨宁/ }).check();
@@ -335,12 +352,15 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await expect.soft(receipt.locator("strong")).toHaveText(String(count + 1), { timeout: 1600 });
     await receipt.getByRole("link", { name: "查看档案与证据" }).click();
     await expect(page.getByRole("heading", { name: "周谨宁", level: 1 })).toBeVisible();
-    await related.getByRole("link", { name: /沈怀舟/ }).click();
-    const comparison = page.getByRole("heading", { name: "人工研判与操作" }).locator("..");
-    await comparison.getByRole("button", { name: "确认关系" }).click();
-    await expect(comparison.getByRole("button", { name: "确认关系" })).toHaveCount(0);
+    await page.goto(`/graph?focus=${a}&compare=${d}`);
+    await expect(proof.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toBeVisible();
+    await proof.getByRole("button", { name: "确认关系" }).click();
+    await expect(proof.getByText("已确认", { exact: true })).toBeVisible();
     page.once("dialog", (dialog) => dialog.accept());
-    await comparison.getByRole("button", { name: "排除误报" }).click();
+    await proof.getByRole("button", { name: "排除误报" }).click();
+    await expect(proof.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toHaveCount(0);
+    await page.goto(`/officials/${a}`);
+    await expect(related.getByRole("link", { name: /林向衡/ })).toBeVisible();
     await expect(related.getByRole("link", { name: /沈怀舟/ })).toHaveCount(0);
 
     const oldDept = await create(page, "orgs", {
@@ -394,6 +414,108 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     expect(await read(page, `paths?from_id=${a}&to_id=${c}`)).toEqual(before.paths);
     await page.goto("/settings/backup");
     expect(inspectBackup(await downloadBackup(page, info, "restored"))).toEqual(full);
+
+    const taskId = await test.step("队列第 101 条并发进件时保留正在核对的任务和焦点", async () => {
+      await create(page, "ingestion/tasks", { input_raw_text: "顾清沅。" });
+      await create(page, "ingestion/tasks", { input_raw_text: "用于验证手工核对的合成原文。" });
+      await create(page, "ingestion/tasks", { input_raw_text: followupText });
+      const skipId = await create(page, "ingestion/tasks", { input_raw_text: "陆绮湉。" });
+      await page.goto("/ingestion");
+      const selected = page.getByRole("button", { name: "顾清沅 · 待人工核对" });
+      const failed = page.getByRole("button", { name: "履历原文 · 处理失败", exact: true });
+      await expect(selected).toBeVisible({ timeout: 35_000 });
+      await expect(failed).toBeVisible({ timeout: 35_000 });
+      await expect(page.getByRole("button", { name: "陆绮湉 · 待人工核对", exact: true })).toBeVisible({ timeout: 35_000 });
+      await selected.click();
+      await page.getByText("顾清沅 · 编辑资料", { exact: true }).click();
+      const name = page.getByRole("textbox", { name: "人物姓名", exact: true });
+      await name.fill("顾清源");
+      const names = Array.from({ length: 96 }, (_, index) => `跨页来件${index + 1}`).join("\n");
+      await create(page, "ingestion/batches", { names });
+      await expect(selected).toBeVisible();
+      await create(page, "ingestion/tasks", { input_name: "最后到达的来件" });
+      await expect(page.getByRole("button", { name: /^最后到达的来件 ·/ })).toBeVisible();
+      await expect(selected).toHaveCount(0);
+      await expect(name).toHaveValue("顾清源");
+      await expect(name).toBeFocused();
+      await page.getByRole("button", { name: "下一页", exact: true }).click();
+      await expect(selected).toHaveAttribute("aria-pressed", "true");
+      await expect(name).toHaveValue("顾清源");
+
+      await page.getByRole("button", { name: "上一页", exact: true }).click();
+      await failed.click();
+      await page.getByRole("button", { name: "手工核对入库", exact: true }).click();
+      await name.fill("手工核对草稿");
+      await create(page, "ingestion/tasks", { input_name: "接续入件" });
+      await expect(page.getByRole("button", { name: /^接续入件 ·/ })).toBeVisible();
+      await expect(failed).toHaveCount(0);
+      await expect(name).toHaveValue("手工核对草稿");
+      await expect(name).toBeFocused();
+      await page.getByRole("button", { name: "下一页", exact: true }).click();
+      await expect(failed).toHaveAttribute("aria-pressed", "true");
+      await expect(name).toHaveValue("手工核对草稿");
+      await failed.click();
+      await expect(name).toHaveValue("手工核对草稿");
+      return skipId;
+    });
+
+    await test.step("过期的跳过响应不改变翻页后的选中任务", async () => {
+      await page.getByRole("button", { name: "上一页", exact: true }).click();
+      await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对", exact: true })).toBeVisible({ timeout: 35_000 });
+      await page.getByRole("button", { name: "陆绮湉 · 待人工核对", exact: true }).click({ timeout: 35_000 });
+      const latest = page.getByRole("button", { name: "顾清沅 · 待人工核对", exact: true });
+      const skipPath = `/api/ingestion/tasks/${taskId}/skip`;
+      // 控制真实请求到达页面的先后，保留浏览器原有会话和服务端写入。
+      const gates = await page.evaluateHandle((skip) => {
+        const original = window.fetch;
+        let releasePage = () => {};
+        let releaseSkip = () => {};
+        let pageRequested = false;
+        let pageStatus: number | undefined;
+        let skipStatus: number | undefined;
+        const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
+        const skipGate = new Promise<void>((resolve) => { releaseSkip = resolve; });
+        window.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          const nextPage = url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100";
+          const holdNextPage = nextPage && !pageRequested;
+          if (nextPage && pageRequested) await skipGate;
+          if (holdNextPage) pageRequested = true;
+          const response = await original.call(window, input, init);
+          if (holdNextPage) {
+            pageStatus = response.status;
+            await pageGate;
+          }
+          if (url.pathname === skip) {
+            skipStatus = response.status;
+            await skipGate;
+          }
+          return response;
+        };
+        return {
+          releasePage, releaseSkip,
+          pageStatus: () => pageStatus, skipStatus: () => skipStatus,
+          restore: () => { window.fetch = original; },
+        };
+      }, skipPath);
+      try {
+        await page.getByRole("button", { name: "下一页", exact: true }).click();
+        // 跳过会改变跨页排序。先拿到跳过前的分页快照，再暂扣两条响应。
+        await expect.poll(() => gates.evaluate((pending) => pending.pageStatus())).toBe(200);
+        await page.getByRole("button", { name: "跳过此条", exact: true }).click();
+        await expect.poll(() => gates.evaluate((pending) => pending.skipStatus())).toBe(200);
+        expect(await read(page, `ingestion/tasks/${taskId}`)).toMatchObject({ id: taskId, status: "skipped" });
+        await gates.evaluate((pending) => pending.releasePage());
+        await expect(latest).toHaveAttribute("aria-pressed", "true");
+        await gates.evaluate((pending) => pending.releaseSkip());
+        await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeEnabled();
+        await expect(latest).toHaveAttribute("aria-pressed", "true");
+      } finally {
+        await gates.evaluate((pending) => { pending.releasePage(); pending.releaseSkip(); pending.restore(); });
+        await gates.dispose();
+      }
+    });
+
     await restoreBackup(page, empty);
   } finally {
     await phone.close();

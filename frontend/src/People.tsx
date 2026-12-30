@@ -11,6 +11,7 @@ import { HighScoreActivity, OverviewStats, useHomeOverview } from "./HomeOvervie
 import { ProfileRelations } from "./ProfileRelations";
 import { QuickNote, Research, Sources } from "./Research";
 import { GlobalSearch } from "./Workspace";
+import { ImeTextarea } from "./ime";
 import type { Edge, GraphPerson } from "./relationship";
 
 type SearchPerson = Person & { tags: string[]; topics: string[] };
@@ -81,10 +82,10 @@ export function People({ archive = false }: { archive?: boolean }) {
               onChange={(event) => change("max_rank", event.target.value)}>
               <option value="">不限</option>{rankOptions}
             </select></label>
-            <label>标签<textarea rows={1} maxLength={256} value={parameters.get("tag") ?? ""}
-              onChange={(event) => change("tag", event.target.value)} /></label>
-            <label>专题<textarea rows={1} maxLength={256} value={parameters.get("topic") ?? ""}
-              onChange={(event) => topicFilter(event.target.value)} /></label>
+            <label>标签<ImeTextarea rows={1} maxLength={256} value={parameters.get("tag") ?? ""}
+              onValueChange={(value) => change("tag", value)} /></label>
+            <label>专题<ImeTextarea rows={1} maxLength={256} value={parameters.get("topic") ?? ""}
+              onValueChange={topicFilter} /></label>
           </div>
           {filtered && <button type="button" className="button secondary"
             onClick={() => setParameters({}, { replace: true })}>清除检索条件</button>}

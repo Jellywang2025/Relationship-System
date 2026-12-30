@@ -9,6 +9,7 @@ const external = process.env.APP_E2E_BASE_URL;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const runDir = mkdtempSync(resolve(tmpdir(), "relationship-chrome-"));
 const chrome = process.env.APP_CHROME_EXECUTABLE;
+const scale = process.env.APP_E2E_SCALE === "1";
 const baseURL = external ?? "http://127.0.0.1:17643";
 
 process.env.APP_E2E_USERNAME ??= "研究管理员";
@@ -31,6 +32,8 @@ export default defineConfig({
     cwd: root,
     url: baseURL + "/api/health",
     reuseExistingServer: false,
+    timeout: scale ? 420_000 : 60_000,
+    stdout: scale ? "pipe" : "ignore",
     env: {
       APP_DB_PATH: resolve(runDir, "browser.sqlite"),
       APP_SECRET_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { requestJson } from "./api";
+import { ImeTextarea } from "./ime";
 import {
   type Archive, type Items, type Person, type Profile, type Relation, directions, field, label,
   listField, Loading, NameList, normalizeNames, nullable, Options, RecordForm, relationStatuses, relationTypes, removeRecord,
@@ -126,12 +127,12 @@ function ResearchEditor({ path, profile, refresh }: { path: string; profile: Pro
     })}>
       <NameList name="tags" title="标签" initial={baseline.tags} />
       <NameList name="topics" title="专题" initial={baseline.topics} />
-      <label>家族与亲属备注<textarea rows={3} maxLength={100000}
+      <label>家族与亲属备注<ImeTextarea rows={3} maxLength={100000}
         value={(memos.family_notes === undefined ? baseline.family_notes : memos.family_notes) ?? ""}
-        onChange={(event) => setMemos({ ...memos, family_notes: event.target.value || null })} /></label>
-      <label>关联企业与商界备注<textarea rows={3} maxLength={100000}
+        onValueChange={(text) => setMemos((previous) => ({ ...previous, family_notes: text || null }))} /></label>
+      <label>关联企业与商界备注<ImeTextarea rows={3} maxLength={100000}
         value={(memos.business_notes === undefined ? baseline.business_notes : memos.business_notes) ?? ""}
-        onChange={(event) => setMemos({ ...memos, business_notes: event.target.value || null })} /></label>
+        onValueChange={(text) => setMemos((previous) => ({ ...previous, business_notes: text || null }))} /></label>
     </RecordForm>
     <button className="button secondary record-add" type="button" disabled={action.busy}
       onClick={() => void action.run(async () => accept(await requestJson<Profile>(path)), "已重新读取研判备注")}>

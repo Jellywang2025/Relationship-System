@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { type Items, type Org, Options, OrgOptions, Loading, NameList, RecordForm, editPatch, field,
   nullable, numeric, listField, normalizeNames, removeRecord, saveRecord, singleLineValue, useAction, useLoad, label, ranks } from "./recordUi";
 import { monthLabel } from "./relationship";
+import { ImeInput } from "./ime";
 
 const types = { region: "行政区划", org: "机构", leadership_body: "领导班子",
   school: "高校与党校", soe_or_other: "国企与事业单位" };
@@ -187,8 +188,8 @@ export function Organizations() {
           <h2>标准机构与区划树 <span className="numeric">({orgs.length})</span></h2>
           <div className="org-tree-tools">
             <label className="tree-search"><Search size={17} aria-hidden="true" />
-              <input type="search" aria-label="查找机构" placeholder="标准名称或历史别名" value={filter}
-                onChange={(event) => setFilter(event.target.value)} />
+              <ImeInput type="search" aria-label="查找机构" placeholder="标准名称或历史别名" value={filter}
+                onValueChange={setFilter} />
             </label>
             <button type="button" className="button primary" onClick={() => {
               setSelected(""); setCreating(true); setMode("edit"); setRevision((n) => n + 1);
