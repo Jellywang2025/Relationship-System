@@ -484,10 +484,14 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
       try {
         await page.getByRole("button", { name: "下一页", exact: true }).click();
         const sent = page.waitForRequest((request) => new URL(request.url()).pathname === skipPath);
+        const accepted = page.waitForResponse((response) => new URL(response.url()).pathname === skipPath);
         await page.getByRole("button", { name: "跳过此条", exact: true }).click();
         await sent;
         await gates.evaluate((pending) => pending.releasePage());
         await expect(latest).toHaveAttribute("aria-pressed", "true");
+        const skipped = await accepted;
+        expect(skipped.status()).toBe(200);
+        expect(await skipped.json()).toMatchObject({ id: taskId, status: "skipped" });
         await gates.evaluate((pending) => pending.releaseSkip());
         await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeEnabled();
         await expect(latest).toHaveAttribute("aria-pressed", "true");
