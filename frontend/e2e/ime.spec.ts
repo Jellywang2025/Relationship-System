@@ -160,13 +160,17 @@ test("采集队列首次收到入件时保留正在组合的批量名单，单�
   const cdp = await page.context().newCDPSession(page);
   const batch = page.getByRole("textbox", { name: "名单", exact: true });
   await expect(batch).toBeVisible();
-  await compose(cdp, batch, "yulinwan");
+  await commit(cdp, batch, "yulin", "余临");
+  await page.getByRole("button", { name: "新建批次 / 粘贴名单" }).click();
+  await expect(batch).toHaveValue("余临");
+  await batch.press("End");
+  await compose(cdp, batch, "wan");
   const incoming = await page.request.post("/api/ingestion/tasks", { data: { input_name: "并行进件" } });
   expect(incoming.status()).toBe(201);
   await expect(page.getByRole("button", { name: /^并行进件 ·/ })).toBeVisible();
   await expect(batch).toBeFocused();
-  await expect(batch).toHaveValue("yulinwan");
-  await cdp.send("Input.insertText", { text: "余临湾" });
+  await expect(batch).toHaveValue("余临wan");
+  await cdp.send("Input.insertText", { text: "湾" });
   await expect(batch).toHaveValue("余临湾");
   await page.keyboard.insertText("\n余临湾");
   await page.getByRole("button", { name: "预览去重名单" }).click();
@@ -198,14 +202,18 @@ test("桌面档案录入防止候选回车误提交，手机搜索与速记完�
     await cdp.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 229 });
   }
   // Chrome DevTools 负责组合输入。额外覆盖旧版输入法只报告 229 并触发表单事件的情形。
-  await field.evaluate((element: HTMLInputElement) => {
+  const legacyCandidateEnter = () => field.evaluate((element: HTMLInputElement) => {
     element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 229, bubbles: true }));
     element.form?.requestSubmit();
   });
+  await legacyCandidateEnter();
   await expect(field).toBeFocused();
   expect(writes).toHaveLength(0);
   await cdp.send("Input.insertText", { text: "沈明屿" });
   await expect(field).toHaveValue("沈明屿");
+  await legacyCandidateEnter();
+  await expect(field).toBeFocused();
+  expect(writes).toHaveLength(0);
   await field.press("Enter");
   await expect(page.getByRole("heading", { name: "沈明屿", exact: true })).toBeVisible();
   expect(writes).toHaveLength(1);

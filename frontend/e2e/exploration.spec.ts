@@ -414,6 +414,29 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     expect(await read(page, `paths?from_id=${a}&to_id=${c}`)).toEqual(before.paths);
     await page.goto("/settings/backup");
     expect(inspectBackup(await downloadBackup(page, info, "restored"))).toEqual(full);
+
+    await test.step("队列第 101 条并发进件时保留正在核对的任务和焦点", async () => {
+      await create(page, "ingestion/tasks", { input_raw_text: "顾清沅。" });
+      await page.goto("/ingestion");
+      const selected = page.getByRole("button", { name: "顾清沅 · 待人工核对" });
+      await expect(selected).toBeVisible({ timeout: 35_000 });
+      await selected.click();
+      await page.getByText("顾清沅 · 编辑资料", { exact: true }).click();
+      const name = page.getByRole("textbox", { name: "人物姓名", exact: true });
+      await name.fill("顾清源");
+      const names = Array.from({ length: 99 }, (_, index) => `跨页来件${index + 1}`).join("\n");
+      await create(page, "ingestion/batches", { names });
+      await expect(selected).toBeVisible();
+      await create(page, "ingestion/tasks", { input_name: "最后到达的来件" });
+      await expect(page.getByRole("button", { name: /^最后到达的来件 ·/ })).toBeVisible();
+      await expect(selected).toHaveCount(0);
+      await expect(name).toHaveValue("顾清源");
+      await expect(name).toBeFocused();
+      await page.getByRole("button", { name: "下一页", exact: true }).click();
+      await expect(selected).toHaveAttribute("aria-pressed", "true");
+      await expect(name).toHaveValue("顾清源");
+    });
+
     await restoreBackup(page, empty);
   } finally {
     await phone.close();

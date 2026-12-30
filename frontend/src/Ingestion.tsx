@@ -1,5 +1,5 @@
 import { ClipboardCheck, ExternalLink, Plus } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { explain, jsonBody, requestJson } from "./api";
 import { IngestionReview } from "./IngestionReview";
@@ -144,6 +144,7 @@ export function Ingestion() {
   const [list, setList] = useState<TaskList>();
   const [batch, setBatch] = useState<string>();
   const [offset, setOffset] = useState(0);
+  const loadedOffset = useRef(0);
   const [selected, setSelected] = useState<string>();
   const [detail, setDetail] = useState<Detail>();
   const [loadError, setLoadError] = useState("");
@@ -155,6 +156,7 @@ export function Ingestion() {
   const current = list?.items.find((item) => item.id === selected);
   const revision = current?.revision;
   const state = current?.status;
+  const selectedOutsidePage = Boolean(list && selected && !current);
   const update = () => refresh((value) => value + 1);
 
   useEffect(() => {
@@ -168,10 +170,15 @@ export function Ingestion() {
         });
         if (controller.signal.aborted) return;
         setList(result);
-        setEditing((current) => current ?? result.items.length === 0);
+        setEditing((current) => current ?? (result.items.length === 0));
         setLoadError("");
-        setSelected((currentId) => result.items.some((item) => item.id === currentId) ? currentId :
-          (result.items.find((item) => item.status === "pending_review") ?? result.items[0])?.id);
+        // 新进件可能把当前任务挤出本页。只有主动切页才按列表重新选取任务。
+        const changedPage = offset !== loadedOffset.current;
+        loadedOffset.current = offset;
+        setSelected((currentId) => {
+          if (currentId && (!changedPage || result.items.some((item) => item.id === currentId))) return currentId;
+          return (result.items.find((item) => item.status === "pending_review") ?? result.items[0])?.id;
+        });
       } catch (failure) {
         if (!controller.signal.aborted) setLoadError(explain(failure));
       }
@@ -183,21 +190,37 @@ export function Ingestion() {
 
   useEffect(() => {
     if (!selected) return;
+    const path = taskPath(selected);
     const controller = new AbortController();
+    let timer: number | undefined;
     setDetailError("");
-    void requestJson<Detail>(taskPath(selected), { signal: controller.signal }).then((task) => {
-      if (!controller.signal.aborted) setDetail(task);
-    }).catch((failure) => {
-      if (!controller.signal.aborted) setDetailError(explain(failure));
-    });
-    return () => controller.abort();
-  }, [selected, revision, state, sequence]);
+    async function loadDetail() {
+      try {
+        const task = await requestJson<Detail>(path, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setDetail(task);
+        setDetailError("");
+      } catch (failure) {
+        if (!controller.signal.aborted) setDetailError(explain(failure));
+      } finally {
+        if (selectedOutsidePage && !controller.signal.aborted) timer = window.setTimeout(loadDetail, 1800);
+      }
+    }
+    void loadDetail();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [selected, revision, state, sequence, selectedOutsidePage]);
 
   const task = detail?.id === selected ? detail : undefined;
   const counts = list?.counts ?? {};
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   const activeCount = (counts.queued ?? 0) + (counts.fetching ?? 0) + (counts.extracting ?? 0);
   const waiting = list?.items.find((item) => item.id !== selected && item.status === "pending_review");
+
+  function changePage(nextOffset: number) {
+    setOffset(nextOffset);
+    setManual(false);
+    setError("");
+  }
 
   async function action(name: string, body: object = {}) {
     if (!task || busy) return;
@@ -235,7 +258,7 @@ export function Ingestion() {
         <span className="ingest-count risk">待粘贴 {counts.manual_paste_required ?? 0}</span>
         <span className="ingest-count running">处理中 {activeCount}</span>
         <button className="button primary" type="button" onClick={() => {
-          setMode("batch"); setEditing(mode !== "batch" || !editing);
+          setMode("batch"); setEditing(true);
         }}>
           <Plus size={16} aria-hidden="true" /> 新建批次 / 粘贴名单
         </button>
@@ -257,10 +280,10 @@ export function Ingestion() {
       </button>)}</div>
     </div>}
     {total > 100 && <div className="ingest-pagination">
-      <button className="button secondary" disabled={offset === 0}
-        onClick={() => setOffset(Math.max(0, offset - 100))}>上一页</button>
-      <button className="button secondary" disabled={offset + 100 >= total}
-        onClick={() => setOffset(offset + 100)}>下一页</button>
+      <button className="button secondary" disabled={busy || offset === 0}
+        onClick={() => changePage(Math.max(0, offset - 100))}>上一页</button>
+      <button className="button secondary" disabled={busy || offset + 100 >= total}
+        onClick={() => changePage(offset + 100)}>下一页</button>
     </div>}
     {selected && !task && !detailError && <p role="status">正在读取任务…</p>}
     {task && <div className="ingest-workbench">

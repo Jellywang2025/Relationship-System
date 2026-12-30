@@ -2,6 +2,7 @@
 
 import json
 import os
+from time import perf_counter
 
 import httpx
 
@@ -158,9 +159,11 @@ def create_app():
     httpx.HTTPTransport.handle_request = offline_send
     app = create_server_app()
     if os.getenv("APP_E2E_SCALE") == "1":
+        started = perf_counter()
         database = app.state.database
         if database.path.exists():
             raise RuntimeError("规模走查只允许写入新建的隔离测试库")
         initialize_store(database, app.state.config)
         seed_database()
+        print(f"E2E scale fixture ready in {perf_counter() - started:.1f}s", flush=True)
     return app

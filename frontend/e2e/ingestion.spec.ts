@@ -91,9 +91,15 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
   const rowEditor = roleEditor.locator("..");
   const dateApproval = rowEditor.getByRole("checkbox", { name: "已人工核对这段履历的日期与出处" });
   await dateApproval.check();
-  await rowEditor.getByLabel("开始年月", { exact: true }).fill("2012");
+  const start = rowEditor.getByLabel("开始年月", { exact: true });
+  await start.fill("2012");
   await expect(dateApproval).not.toBeChecked();
-  await rowEditor.getByLabel("开始年月", { exact: true }).fill("2011");
+  const cdp = await page.context().newCDPSession(page);
+  await start.selectText();
+  await cdp.send("Input.imeSetComposition", { text: "２０１１", selectionStart: 4, selectionEnd: 4 });
+  await cdp.send("Input.insertText", { text: "２０１１" });
+  await expect(start).toHaveValue("2011");
+  await expect(start).toBeFocused();
   await rowEditor.getByLabel("人工级别", { exact: true }).fill("5");
   await rowEditor.getByRole("combobox", { name: "任职角色", exact: true }).selectOption("dept_head");
   await expect(rowEditor.getByLabel("人工级别", { exact: true })).toHaveValue("5");
@@ -104,7 +110,9 @@ test("从公开原文采集到同名档案增量核对并切到下一位", async
   const saved = await stored.json();
   expect(saved.tenures).toHaveLength(5);
   expect(saved.tenures.find((row: { title: string }) => row.title === "档案员").rank_level).toBe(5);
-  expect(saved.tenures.find((row: { title: string }) => row.title === "综合科科长").rank_level).toBe(5);
+  expect(saved.tenures.find((row: { title: string }) => row.title === "综合科科长")).toMatchObject({
+    rank_level: 5, start_ym: 201101, start_precision: "year",
+  });
   expect(saved.birth_ym).toBe(197110);
   expect(saved.tenures.filter((row: { org_node_id: string }) => row.org_node_id === office)).toHaveLength(2);
   expect(saved.tags).toEqual(["继续核对"]);
