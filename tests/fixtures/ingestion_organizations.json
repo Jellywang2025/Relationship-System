@@ -1,0 +1,32 @@
+{
+  "organizations": [
+    {"name":"南芜市委","aliases":[],"admin_level":7,"node_type":"org","scope":"仿真普通地级市党委"},
+    {"name":"南芜市直机关工委","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市市直机关党的工作机构"},
+    {"name":"南芜市总工会","aliases":[],"admin_level":0,"node_type":"org","scope":"仿真普通地级市群团组织，机构档位未设定"},
+    {"name":"清禾县政府","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级政府"},
+    {"name":"沄禾市文化局","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府部门"},
+    {"name":"明泽市政府","aliases":[],"admin_level":7,"node_type":"org","scope":"仿真普通地级市政府"},
+    {"name":"安芃省档案馆","aliases":[],"admin_level":0,"node_type":"soe_or_other","scope":"仿真省属档案事业机构，机构档位未设定"},
+    {"name":"中央清源研究室","aliases":[],"admin_level":0,"node_type":"org","scope":"仿真中央层面研究机构，机构档位未设定"},
+    {"name":"泠江市政府办公室","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府中枢办公部门"},
+    {"name":"溪原市委办公室","aliases":["溪原市委办"],"admin_level":5,"node_type":"org","scope":"仿真普通地级市党委中枢办公部门"},
+    {"name":"澄禾市民政局","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府部门"},
+    {"name":"云笙市财政局","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府部门"},
+    {"name":"银溪县委","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级党委，撤县设区前"},
+    {"name":"银溪区委","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级党委，撤县设区后"},
+    {"name":"云沅省政府办公厅","aliases":["云沅省府办"],"admin_level":7,"node_type":"org","scope":"仿真省级政府中枢办公部门"},
+    {"name":"浮岚市委办公室","aliases":["浮岚市委办"],"admin_level":5,"node_type":"org","scope":"仿真普通地级市党委中枢办公部门"},
+    {"name":"中央党校","aliases":[],"admin_level":0,"node_type":"school","scope":"仿真中央层面党校，机构档位未设定"},
+    {"name":"雁沂省委党校","aliases":[],"admin_level":0,"node_type":"school","scope":"仿真省级党校，机构档位未设定"},
+    {"name":"临蒲大学","aliases":[],"admin_level":0,"node_type":"school","scope":"仿真普通高校，机构档位未设定"},
+    {"name":"泠江市政府办公厅","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府中枢办公部门"},
+    {"name":"静榕市委政研室","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市党委政策研究部门"},
+    {"name":"疏桐县委","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级党委"},
+    {"name":"宿苇市档案局","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市档案行政部门"},
+    {"name":"栖芦市水务局","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通地级市政府部门"},
+    {"name":"新鹭县委","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级党委"},
+    {"name":"新鹭县政府","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级政府"},
+    {"name":"沐棠县政府","aliases":[],"admin_level":5,"node_type":"org","scope":"仿真普通县级政府"},
+    {"name":"星塘干部学院","aliases":[],"admin_level":0,"node_type":"school","scope":"仿真干部培训机构，辖区层级与机构档位未设定"}
+  ]
+}

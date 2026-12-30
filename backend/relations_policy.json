@@ -1,0 +1,9 @@
+{
+  "team_months": 3,
+  "aide_months": 6,
+  "region_months": 6,
+  "province_months": 12,
+  "province_rank": 6,
+  "transfer_window": 24,
+  "promotion_window": 36
+}

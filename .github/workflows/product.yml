@@ -1,0 +1,103 @@
+name: Product
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'tests/**'
+      - '!tests/**/*.md'
+      - 'scripts/check.sh'
+      - 'scripts/performance_records.py'
+      - 'scripts/evaluate_ingestion.py'
+      - 'Dockerfile'
+      - 'compose.yaml'
+      - '.dockerignore'
+      - '.env.example'
+      - '.gitattributes'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/product.yml'
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'tests/**'
+      - '!tests/**/*.md'
+      - 'scripts/check.sh'
+      - 'scripts/performance_records.py'
+      - 'scripts/evaluate_ingestion.py'
+      - 'Dockerfile'
+      - 'compose.yaml'
+      - '.dockerignore'
+      - '.env.example'
+      - '.gitattributes'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/product.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.12.10'
+          enable-cache: true
+      - run: uv sync --locked --python 3.12
+      - run: npm ci --prefix frontend
+      - run: bash scripts/check.sh static
+      - run: bash scripts/check.sh unit
+
+  slow:
+    needs: fast
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'run-slow')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.12.10'
+          enable-cache: true
+      - run: uv sync --locked --python 3.12
+      - run: npm ci --prefix frontend
+      - run: npx --prefix frontend playwright install --with-deps chromium
+      - run: bash scripts/check.sh full
+        env:
+          APP_E2E_REQUIRED: '1'
+      - run: bash scripts/check.sh performance "$RUNNER_TEMP/relationship-performance.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: relationship-performance
+          path: ${{ runner.temp }}/relationship-performance.json
+          if-no-files-found: warn

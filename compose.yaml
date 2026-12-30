@@ -1,0 +1,26 @@
+services:
+  app:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${APP_BIND_PORT:-8000}:8000"
+    environment:
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?需要设置主密钥}
+      APP_ADMIN_USERNAME: ${APP_ADMIN_USERNAME:-}
+      APP_PUBLIC_ORIGIN: ${APP_PUBLIC_ORIGIN:-}
+      APP_INGESTION_INTERVAL_SECONDS: ${APP_INGESTION_INTERVAL_SECONDS:-1.5}
+    volumes:
+      - store:/data
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 4g
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  store:
