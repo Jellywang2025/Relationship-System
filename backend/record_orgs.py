@@ -158,17 +158,18 @@ def get_org(request: Request, identifier: str):
 
 
 @router.post("", status_code=201)
-def create_org(request: Request, data: OrgInput):
+def create_org(request: Request, data: OrgInput, skip_recompute: bool = False):
     with write_db(request) as conn:
         identifier = new_id()
         write_org(conn, identifier, data, update=False)
-        seeds = lineage_seeds(conn, data.lineage_group_id) | {identifier}
-        facts_changed(conn, affected_officials(conn, seeds))
+        if not skip_recompute:
+            seeds = lineage_seeds(conn, data.lineage_group_id) | {identifier}
+            facts_changed(conn, affected_officials(conn, seeds))
         return org_row(conn, identifier)
 
 
 @router.patch("/{identifier}")
-def change_org(request: Request, identifier: str, changes: dict):
+def change_org(request: Request, identifier: str, changes: dict, skip_recompute: bool = False):
     with write_db(request) as conn:
         old = org_row(conn, identifier)
         expected = changes.pop("expected", None)
@@ -176,10 +177,14 @@ def change_org(request: Request, identifier: str, changes: dict):
         if not changes:
             return old
         data = parse(OrgInput, {**{k: v for k, v in old.items() if k != "id"}, **changes})
-        seeds = lineage_seeds(conn, old["lineage_group_id"], data.lineage_group_id)
-        affected = affected_officials(conn, seeds | {identifier})
+        seeds = lineage_seeds(conn, old["lineage_group_id"], data.lineage_group_id) | {identifier}
+        refresh = not skip_recompute or bool(changes.keys() & {"node_type", "region_id"})
+        affected = affected_officials(conn, seeds) if refresh else None
         write_org(conn, identifier, data, update=True, replace_aliases="aliases" in changes)
-        facts_changed(conn, affected | affected_officials(conn, seeds | {identifier}))
+        if affected is not None:
+            facts_changed(
+                conn, affected | affected_officials(conn, seeds), skip_recompute=skip_recompute
+            )
         return org_row(conn, identifier)
 
 

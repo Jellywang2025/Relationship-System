@@ -78,14 +78,15 @@ def list_officials(request: Request):
 
 
 @router.post("/officials", status_code=201)
-def create_official(request: Request, payload: dict):
+def create_official(request: Request, payload: dict, skip_recompute: bool = False):
     with write_db(request) as conn:
         identifier = new_id()
         public, private = split_profile(payload)
         write_profile(conn, identifier, public)
         if private:
             write_research(conn, identifier, private)
-        facts_changed(conn, same_name_profiles(conn, official_row(conn, identifier)))
+        if not skip_recompute:
+            facts_changed(conn, same_name_profiles(conn, official_row(conn, identifier)))
         return detail(conn, identifier)
 
 
@@ -96,7 +97,7 @@ def get_official(request: Request, identifier: str):
 
 
 @router.patch("/officials/{identifier}")
-def change_official(request: Request, identifier: str, payload: dict):
+def change_official(request: Request, identifier: str, payload: dict, skip_recompute: bool = False):
     with write_db(request) as conn:
         previous = official_row(conn, identifier)
         expected_profile = payload.pop("expected", None)
@@ -107,6 +108,7 @@ def change_official(request: Request, identifier: str, payload: dict):
             write_research(conn, identifier, private, expected=expected)
         if public:
             write_profile(conn, identifier, public, existing=previous)
+        if public and not skip_recompute:
             if public.keys() & {"name", "aliases"}:
                 facts_changed(
                     conn, same_name_profiles(conn, previous, official_row(conn, identifier))
@@ -147,12 +149,12 @@ def list_tenures(request: Request, identifier: str):
 
 
 @router.post("/officials/{identifier}/tenures", status_code=201)
-def create_tenure(request: Request, identifier: str, payload: dict):
+def create_tenure(request: Request, identifier: str, payload: dict, skip_recompute: bool = False):
     with write_db(request) as conn:
         official_row(conn, identifier)
         tenure_id = new_id()
         write_tenure(conn, identifier, tenure_id, payload, manual=True)
-        facts_changed(conn, {identifier})
+        facts_changed(conn, {identifier}, skip_recompute=skip_recompute)
         return tenure_row(conn, identifier, tenure_id)
 
 

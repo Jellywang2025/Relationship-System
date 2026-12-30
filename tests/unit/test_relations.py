@@ -23,6 +23,136 @@ def add_tenure(client, person, title, start, end, **fields):
     )
 
 
+@pytest.mark.parametrize("immediate_params", [{}, {"skip_recompute": "false"}])
+def test_deferred_tenures_match_immediate_recompute(instance, immediate_params):
+    with instance.client() as client:
+        rebuild = "/api/relations/recompute"
+        assert client.post(rebuild).status_code == 401
+        instance.login(client)
+        assert client.post(rebuild, headers={"Origin": "https://other.test"}).status_code == 403
+
+        def write_pair(label, params):
+            office = post(client, "/orgs", name=f"合成机构{label}", node_type="org")["id"]
+            people = []
+            for role in ("甲", "乙"):
+                person = post(client, "/officials", name=f"合成档案{label}{role}")["id"]
+                path = f"/officials/{person}"
+                tenure = client.post(
+                    "/api" + path + "/tenures",
+                    params=params,
+                    json={
+                        "title": "馆员",
+                        "org_node_id": office,
+                        "rank_level": 4,
+                        "start_ym": 2020,
+                        "end_ym": 2020,
+                    },
+                )
+                assert tenure.status_code == 201, tenure.text
+                saved = read(client, path)
+                (stored,) = saved["tenures"]
+                assert stored["id"] == tenure.json()["id"]
+                assert (stored["start_ym"], stored["end_ym"]) == (202001, 202012)
+                assert saved["highest_rank_level"] == 4
+                people.append(person)
+            return people
+
+        def edges(people):
+            return read(client, f"/officials/{people[0]}/relations")["items"]
+
+        immediate = write_pair("即时", immediate_params)
+        (reference,) = edges(immediate)
+        deferred = write_pair("延迟", {"skip_recompute": "true"})
+        assert edges(deferred) == []
+        assert client.post(rebuild).status_code == 204
+        (rebuilt,) = edges(deferred)
+        assert {rebuilt["official_a_id"], rebuilt["official_b_id"]} == set(deferred)
+        for field in ("tier", "composite_score", "matched_rules"):
+            assert rebuilt[field] == reference[field]
+        assert edges(immediate) == [reference]
+
+
+def test_deferred_profile_and_school_writes_wait_for_recompute(instance):
+    with instance.client() as client:
+        instance.login(client)
+        defer = {"skip_recompute": "true"}
+
+        def education(school):
+            return [{"school": school, "start_year": 2001, "end_year": 2005}]
+
+        def assert_no_edges(person):
+            assert read(client, f"/officials/{person}/relations")["items"] == []
+
+        first = post(client, "/officials", name="合成甲", education=education("合成学堂"))["id"]
+        second = post(client, "/officials", name="合成乙", education=education("合成旧学堂"))["id"]
+        school = client.post(
+            "/api/orgs",
+            params=defer,
+            json={"name": "合成学堂", "node_type": "school", "aliases": ["合成旧学堂"]},
+        )
+        assert school.status_code == 201
+        assert_no_edges(first)
+
+        school_path = "/api/orgs/" + school.json()["id"]
+        aliases = ["合成旧学堂", "合成别称"]
+        assert client.patch(school_path, params=defer, json={"aliases": aliases}).status_code == 200
+        assert set(client.get(school_path).json()["aliases"]) == set(aliases)
+        assert_no_edges(first)
+
+        third = client.post(
+            "/api/officials",
+            params=defer,
+            json={"name": "合成丙", "education": education("合成别称")},
+        )
+        assert third.status_code == 201
+        third_id = third.json()["id"]
+        assert_no_edges(third_id)
+
+        fourth = post(client, "/officials", name="合成丁")["id"]
+        updated = client.patch(
+            f"/api/officials/{fourth}", params=defer, json={"education": education("合成学堂")}
+        )
+        assert updated.status_code == 200
+        assert read(client, f"/officials/{fourth}")["education"][0]["school"] == "合成学堂"
+        assert_no_edges(fourth)
+
+        assert client.post("/api/relations/recompute").status_code == 204
+        edges = read(client, f"/officials/{first}/relations")["items"]
+        assert {frozenset((edge["official_a_id"], edge["official_b_id"])) for edge in edges} == {
+            frozenset((first, other)) for other in (second, third_id, fourth)
+        }
+        assert {edge["composite_score"] for edge in edges} == {35}
+
+
+def test_deferred_tenures_preserve_region_reference_validation(instance):
+    with instance.client() as client:
+        instance.login(client)
+        region = post(client, "/orgs", name="合成市", node_type="region", region_level="city")["id"]
+        person = post(client, "/officials", name="合成档案")["id"]
+        for title in ("演练主职", "演练兼任"):
+            result = client.post(
+                f"/api/officials/{person}/tenures",
+                params={"skip_recompute": "true"},
+                json={"org_node_id": region, "title": title, "start_ym": 202001, "end_ym": 202012},
+            )
+            assert result.status_code == 201
+        result = client.patch(
+            f"/api/orgs/{region}", json={"node_type": "org", "region_level": None}
+        )
+        assert result.status_code == 409
+        assert read(client, f"/orgs/{region}")["node_type"] == "region"
+
+        other = post(client, "/orgs", name="合成乙市", node_type="region", region_level="city")[
+            "id"
+        ]
+        moved = client.patch(
+            f"/api/orgs/{region}", params={"skip_recompute": "true"}, json={"region_id": other}
+        )
+        assert moved.status_code == 200
+        (group,) = read(client, f"/officials/{person}")["tenure_groups"]
+        assert group["primary_region_id"] == other
+
+
 def test_home_summary_counts_derived_pairs_with_overrides_and_stable_limit(instance):
     with instance.client() as client:
         assert client.get("/api/relations/summary").status_code == 401
