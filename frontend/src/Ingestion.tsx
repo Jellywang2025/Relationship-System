@@ -233,8 +233,11 @@ export function Ingestion() {
       if (name === "commit" && updated.official_id) {
         setReceipt({ task: updated.id, official: updated.official_id, name: taskName(updated) });
       }
-      if ((name === "commit" || name === "skip") && waiting) setSelection({ id: waiting.id });
-      else setSelection((previous) => previous?.id === task.id && previous.manual ? { id: task.id } : previous);
+      setSelection((previous) => {
+        if (previous?.id !== task.id) return previous;
+        if ((name === "commit" || name === "skip") && waiting) return { id: waiting.id };
+        return previous.manual ? { id: task.id } : previous;
+      });
       update();
     } catch (failure) {
       setError(explain(failure));

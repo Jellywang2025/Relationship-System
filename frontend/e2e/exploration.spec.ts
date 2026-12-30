@@ -415,19 +415,22 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await page.goto("/settings/backup");
     expect(inspectBackup(await downloadBackup(page, info, "restored"))).toEqual(full);
 
-    await test.step("队列第 101 条并发进件时保留正在核对的任务和焦点", async () => {
+    const taskId = await test.step("队列第 101 条并发进件时保留正在核对的任务和焦点", async () => {
       await create(page, "ingestion/tasks", { input_raw_text: "顾清沅。" });
       await create(page, "ingestion/tasks", { input_raw_text: "用于验证手工核对的合成原文。" });
+      await create(page, "ingestion/tasks", { input_raw_text: followupText });
+      const skipId = await create(page, "ingestion/tasks", { input_raw_text: "陆绮湉。" });
       await page.goto("/ingestion");
       const selected = page.getByRole("button", { name: "顾清沅 · 待人工核对" });
       const failed = page.getByRole("button", { name: "履历原文 · 处理失败", exact: true });
       await expect(selected).toBeVisible({ timeout: 35_000 });
       await expect(failed).toBeVisible({ timeout: 35_000 });
+      await expect(page.getByRole("button", { name: "陆绮湉 · 待人工核对", exact: true })).toBeVisible({ timeout: 35_000 });
       await selected.click();
       await page.getByText("顾清沅 · 编辑资料", { exact: true }).click();
       const name = page.getByRole("textbox", { name: "人物姓名", exact: true });
       await name.fill("顾清源");
-      const names = Array.from({ length: 98 }, (_, index) => `跨页来件${index + 1}`).join("\n");
+      const names = Array.from({ length: 96 }, (_, index) => `跨页来件${index + 1}`).join("\n");
       await create(page, "ingestion/batches", { names });
       await expect(selected).toBeVisible();
       await create(page, "ingestion/tasks", { input_name: "最后到达的来件" });
@@ -453,6 +456,40 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
       await expect(name).toHaveValue("手工核对草稿");
       await failed.click();
       await expect(name).toHaveValue("手工核对草稿");
+      return skipId;
+    });
+
+    await test.step("过期的跳过响应不改变翻页后的选中任务", async () => {
+      await page.getByRole("button", { name: "上一页", exact: true }).click();
+      await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对", exact: true })).toBeVisible({ timeout: 35_000 });
+      await page.getByRole("button", { name: "陆绮湉 · 待人工核对", exact: true }).click({ timeout: 35_000 });
+      const latest = page.getByRole("button", { name: "顾清沅 · 待人工核对", exact: true });
+      let releasePage = () => {};
+      let releaseSkip = () => {};
+      const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
+      const skipGate = new Promise<void>((resolve) => { releaseSkip = resolve; });
+      const isSkip = (url: URL) => url.pathname === `/api/ingestion/tasks/${taskId}/skip`;
+      await page.route((url) => url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100",
+        async (route) => { await pageGate; await route.continue(); }, { times: 1 });
+      await page.route(isSkip, async (route) => {
+        const response = await route.fetch();
+        await skipGate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        await page.getByRole("button", { name: "下一页", exact: true }).click();
+        const sent = page.waitForRequest((request) => isSkip(new URL(request.url())));
+        await page.getByRole("button", { name: "跳过此条", exact: true }).click();
+        await sent;
+        releasePage();
+        await expect(latest).toHaveAttribute("aria-pressed", "true");
+        releaseSkip();
+        await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeEnabled();
+        await expect(latest).toHaveAttribute("aria-pressed", "true");
+      } finally {
+        releasePage();
+        releaseSkip();
+      }
     });
 
     await restoreBackup(page, empty);
