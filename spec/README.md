@@ -2,6 +2,8 @@
 
 每个业务目标维护一份 Spec。同一个版本可以交接多个切片。GitHub Issue 引用对应版本和验收编号。
 
+已归档的 [v0.0.1 公务员履历时空关联知识库](archived/v0.0.1-official-career-kb.md) 包含五个切片的交付结论和 AC-11 的实测例外。
+
 | 目录 | 用途 | 进入条件 |
 | --- | --- | --- |
 | `governance/` | [协作约定](governance/working-agreement.md)与[规格模板](governance/spec-template.md) | 长期使用的协作规则或模板 |
