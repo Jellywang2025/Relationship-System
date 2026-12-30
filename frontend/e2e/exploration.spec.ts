@@ -464,31 +464,36 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
       await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对", exact: true })).toBeVisible({ timeout: 35_000 });
       await page.getByRole("button", { name: "陆绮湉 · 待人工核对", exact: true }).click({ timeout: 35_000 });
       const latest = page.getByRole("button", { name: "顾清沅 · 待人工核对", exact: true });
-      let releasePage = () => {};
-      let releaseSkip = () => {};
-      const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
-      const skipGate = new Promise<void>((resolve) => { releaseSkip = resolve; });
-      const isSkip = (url: URL) => url.pathname === `/api/ingestion/tasks/${taskId}/skip`;
-      await page.route((url) => url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100",
-        async (route) => { await pageGate; await route.continue(); }, { times: 1 });
-      await page.route(isSkip, async (route) => {
-        const response = await route.fetch();
-        await skipGate;
-        await route.fulfill({ response });
-      }, { times: 1 });
+      const skipPath = `/api/ingestion/tasks/${taskId}/skip`;
+      // 控制真实请求到达页面的先后，保留浏览器原有会话和服务端写入。
+      const gates = await page.evaluateHandle((skip) => {
+        const original = window.fetch;
+        let releasePage = () => {};
+        let releaseSkip = () => {};
+        const pageGate = new Promise<void>((resolve) => { releasePage = resolve; });
+        const skipGate = new Promise<void>((resolve) => { releaseSkip = resolve; });
+        window.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          if (url.pathname === "/api/ingestion/tasks" && url.searchParams.get("offset") === "100") await pageGate;
+          const response = await original.call(window, input, init);
+          if (url.pathname === skip) await skipGate;
+          return response;
+        };
+        return { releasePage, releaseSkip, restore: () => { window.fetch = original; } };
+      }, skipPath);
       try {
         await page.getByRole("button", { name: "下一页", exact: true }).click();
-        const sent = page.waitForRequest((request) => isSkip(new URL(request.url())));
+        const sent = page.waitForRequest((request) => new URL(request.url()).pathname === skipPath);
         await page.getByRole("button", { name: "跳过此条", exact: true }).click();
         await sent;
-        releasePage();
+        await gates.evaluate((pending) => pending.releasePage());
         await expect(latest).toHaveAttribute("aria-pressed", "true");
-        releaseSkip();
+        await gates.evaluate((pending) => pending.releaseSkip());
         await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeEnabled();
         await expect(latest).toHaveAttribute("aria-pressed", "true");
       } finally {
-        releasePage();
-        releaseSkip();
+        await gates.evaluate((pending) => { pending.releasePage(); pending.releaseSkip(); pending.restore(); });
+        await gates.dispose();
       }
     });
 
