@@ -417,14 +417,17 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
 
     await test.step("队列第 101 条并发进件时保留正在核对的任务和焦点", async () => {
       await create(page, "ingestion/tasks", { input_raw_text: "顾清沅。" });
+      await create(page, "ingestion/tasks", { input_raw_text: "用于验证手工核对的合成原文。" });
       await page.goto("/ingestion");
       const selected = page.getByRole("button", { name: "顾清沅 · 待人工核对" });
+      const failed = page.getByRole("button", { name: "履历原文 · 处理失败", exact: true });
       await expect(selected).toBeVisible({ timeout: 35_000 });
+      await expect(failed).toBeVisible({ timeout: 35_000 });
       await selected.click();
       await page.getByText("顾清沅 · 编辑资料", { exact: true }).click();
       const name = page.getByRole("textbox", { name: "人物姓名", exact: true });
       await name.fill("顾清源");
-      const names = Array.from({ length: 99 }, (_, index) => `跨页来件${index + 1}`).join("\n");
+      const names = Array.from({ length: 98 }, (_, index) => `跨页来件${index + 1}`).join("\n");
       await create(page, "ingestion/batches", { names });
       await expect(selected).toBeVisible();
       await create(page, "ingestion/tasks", { input_name: "最后到达的来件" });
@@ -435,6 +438,21 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
       await page.getByRole("button", { name: "下一页", exact: true }).click();
       await expect(selected).toHaveAttribute("aria-pressed", "true");
       await expect(name).toHaveValue("顾清源");
+
+      await page.getByRole("button", { name: "上一页", exact: true }).click();
+      await failed.click();
+      await page.getByRole("button", { name: "手工核对入库", exact: true }).click();
+      await name.fill("手工核对草稿");
+      await create(page, "ingestion/tasks", { input_name: "接续入件" });
+      await expect(page.getByRole("button", { name: /^接续入件 ·/ })).toBeVisible();
+      await expect(failed).toHaveCount(0);
+      await expect(name).toHaveValue("手工核对草稿");
+      await expect(name).toBeFocused();
+      await page.getByRole("button", { name: "下一页", exact: true }).click();
+      await expect(failed).toHaveAttribute("aria-pressed", "true");
+      await expect(name).toHaveValue("手工核对草稿");
+      await failed.click();
+      await expect(name).toHaveValue("手工核对草稿");
     });
 
     await restoreBackup(page, empty);

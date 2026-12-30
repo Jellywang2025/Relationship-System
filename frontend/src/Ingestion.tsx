@@ -16,6 +16,7 @@ import "./ingestion.css";
 type Mode = "single" | "batch" | "paste";
 type BatchResult = { id: string; items: Task[] };
 type BatchEntry = { input_name: string; input_hint: string | null };
+type TaskSelection = { id: string; manual?: true };
 const modes: Record<Mode, string> = {
   single: "单人姓名采集", batch: "批量名单建库", paste: "直接粘贴文本 / 上传文件",
 };
@@ -145,14 +146,15 @@ export function Ingestion() {
   const [batch, setBatch] = useState<string>();
   const [offset, setOffset] = useState(0);
   const loadedOffset = useRef(0);
-  const [selected, setSelected] = useState<string>();
+  const [selection, setSelection] = useState<TaskSelection>();
   const [detail, setDetail] = useState<Detail>();
   const [loadError, setLoadError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manual, setManual] = useState(false);
   const [sequence, refresh] = useState(0);
+  const selected = selection?.id;
+  const manual = selection?.manual;
   const current = list?.items.find((item) => item.id === selected);
   const revision = current?.revision;
   const state = current?.status;
@@ -175,9 +177,10 @@ export function Ingestion() {
         // 新进件可能把当前任务挤出本页。只有主动切页才按列表重新选取任务。
         const changedPage = offset !== loadedOffset.current;
         loadedOffset.current = offset;
-        setSelected((currentId) => {
-          if (currentId && (!changedPage || result.items.some((item) => item.id === currentId))) return currentId;
-          return (result.items.find((item) => item.status === "pending_review") ?? result.items[0])?.id;
+        setSelection((previous) => {
+          if (previous && (!changedPage || result.items.some((item) => item.id === previous.id))) return previous;
+          const next = result.items.find((item) => item.status === "pending_review") ?? result.items[0];
+          return next && { id: next.id };
         });
       } catch (failure) {
         if (!controller.signal.aborted) setLoadError(explain(failure));
@@ -218,7 +221,6 @@ export function Ingestion() {
 
   function changePage(nextOffset: number) {
     setOffset(nextOffset);
-    setManual(false);
     setError("");
   }
 
@@ -231,8 +233,8 @@ export function Ingestion() {
       if (name === "commit" && updated.official_id) {
         setReceipt({ task: updated.id, official: updated.official_id, name: taskName(updated) });
       }
-      setManual(false);
-      if ((name === "commit" || name === "skip") && waiting) setSelected(waiting.id);
+      if ((name === "commit" || name === "skip") && waiting) setSelection({ id: waiting.id });
+      else setSelection((previous) => previous?.id === task.id && previous.manual ? { id: task.id } : previous);
       update();
     } catch (failure) {
       setError(explain(failure));
@@ -265,7 +267,7 @@ export function Ingestion() {
       </div>
       {editing && <Entry key={mode} mode={mode} official={official} add={(item) => {
         setEditing(false); setBatch(item.batch_id ?? undefined); setOffset(0);
-        setSelected(item.id); setManual(false); update();
+        setSelection({ id: item.id }); update();
       }} error={setError} busy={busy} />}
     </header>
     {receipt && <ReviewReceipt key={receipt.task} official={receipt.official} name={receipt.name} />}
@@ -275,7 +277,9 @@ export function Ingestion() {
       <strong>核对队列</strong>
       <div className="ingest-queue-items">{list.items.map((item) => <button className="ingest-pill" key={item.id} type="button"
         aria-pressed={item.id === selected} data-status={item.status} disabled={busy}
-        onClick={() => { setSelected(item.id); setError(""); setManual(false); }}>
+        onClick={() => {
+          setSelection((previous) => previous?.id === item.id ? previous : { id: item.id }); setError("");
+        }}>
         {taskName(item)} · {statuses[item.status]}
       </button>)}</div>
     </div>}
@@ -335,7 +339,7 @@ export function Ingestion() {
                 {task.status === "failed" && <>
                   <button className="button secondary" disabled={busy} onClick={() => void action("retry")}>重试</button>
                   {task.source && <button className="button primary" disabled={busy}
-                    onClick={() => setManual(true)}>手工核对入库</button>}
+                    onClick={() => setSelection({ id: task.id, manual: true })}>手工核对入库</button>}
                 </>}
               </div>}
           </div>}
