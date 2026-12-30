@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, explain, jsonBody, requestJson } from "./api";
 import { Backup } from "./Backup";
+import { ImeForm, ImeInput, ImeTextarea } from "./ime";
 import { Feedback, PageTitle } from "./Workspace";
 
 type SecretName = "llm_api_key" | "proxy_username" | "proxy_password";
@@ -90,10 +91,10 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
       <div className="secret-field">
         <label htmlFor={name}>{label}</label>
         <div className="secret-row">
-          <input id={name} type="password" autoComplete="off" maxLength={1024} value={draft[name] ?? ""}
+          <ImeInput id={name} type="password" autoComplete="off" maxLength={1024} value={draft[name] ?? ""}
             placeholder={removing ? "保存后清除" : configured ? "已保存" : "未配置"}
-            onChange={(event) => {
-              if (event.target.value) update(name, event.target.value);
+            onValueChange={(text) => {
+              if (text) update(name, text);
               else setDraft((previous) => {
                 const next = { ...previous };
                 delete next[name];
@@ -153,7 +154,7 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
   return (
     <>
       <PageTitle title="系统设置" description="管理履历解析模型、维基百科代理、账号安全及全库备份。" />
-      <form onSubmit={submit} className="settings-layout">
+      <ImeForm onSubmit={submit} className="settings-layout">
         <section className="panel settings-card stack" aria-labelledby="model-heading">
           <h2 id="model-heading"><BrainCircuit size={20} aria-hidden="true" /> 履历解析模型</h2>
           <fieldset disabled={Boolean(busy) || conflict} className="settings-fields stack" aria-label="模型接口">
@@ -162,13 +163,13 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
           )}
           <div className="form-grid">
             <label className="whole">API Base URL
-              <input type="url" value={value("llm_base_url")} placeholder="https://api.example.com/v1"
-                maxLength={1024} onChange={(event) => update("llm_base_url", event.target.value)} />
+              <ImeInput type="url" value={value("llm_base_url")} placeholder="https://api.example.com/v1"
+                maxLength={1024} onValueChange={(text) => update("llm_base_url", text)} />
             </label>
             <div className="whole">{secret("llm_api_key", "API Key")}</div>
             <label>模型名称
-              <input value={value("llm_model")} maxLength={1024}
-                onChange={(event) => update("llm_model", event.target.value)} />
+              <ImeInput value={value("llm_model")} maxLength={1024}
+                onValueChange={(text) => update("llm_model", text)} />
             </label>
             <label>超时（秒）
               <input type="number" min={1} max={120} required value={value("llm_timeout_seconds")}
@@ -185,12 +186,12 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
             <summary>抽取指令与定级参考</summary>
             <div className="form-grid">
               <label className="whole">抽取指令
-                <textarea rows={5} maxLength={64000} required value={value("extraction_prompt")}
-                  onChange={(event) => update("extraction_prompt", event.target.value)} />
+                <ImeTextarea rows={5} maxLength={64000} required value={value("extraction_prompt")}
+                  onValueChange={(text) => update("extraction_prompt", text)} />
               </label>
               <label className="whole">行政级别参考
-                <textarea className="rank-template" rows={5} maxLength={64000} value={value("rank_reference")}
-                  onChange={(event) => update("rank_reference", event.target.value)} />
+                <ImeTextarea className="rank-template" rows={5} maxLength={64000} value={value("rank_reference")}
+                  onValueChange={(text) => update("rank_reference", text)} />
               </label>
             </div>
             <div className="panel-actions">
@@ -222,8 +223,8 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
           {value("proxy_enabled") && (
             <div className="form-grid">
               <label className="whole">代理地址
-                <input type="url" placeholder="socks5://proxy.example.com:1080" value={value("proxy_url")}
-                  required maxLength={1024} onChange={(event) => update("proxy_url", event.target.value)} />
+                <ImeInput type="url" placeholder="socks5://proxy.example.com:1080" value={value("proxy_url")}
+                  required maxLength={1024} onValueChange={(text) => update("proxy_url", text)} />
               </label>
               {secret("proxy_username", "代理账号")}
               {secret("proxy_password", "代理密码")}
@@ -261,7 +262,7 @@ export function Settings({ username, signedOut }: { username: string; signedOut:
             <Save size={17} aria-hidden="true" /> {busy === "save" ? "正在保存…" : "保存设置"}
           </button>
         </div>
-      </form>
+      </ImeForm>
     </>
   );
 }

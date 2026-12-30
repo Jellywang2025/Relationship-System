@@ -36,7 +36,7 @@ test.afterEach(async ({ page }, info) => {
 
 test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", async ({ page, browser }, info) => {
   test.skip(Boolean(process.env.APP_E2E_BASE_URL), "本用例会恢复整库，只允许自带合成响应的隔离服务。");
-  test.setTimeout(150_000);
+  test.setTimeout(process.env.APP_E2E_SCALE === "1" ? 600_000 : 150_000);
   await page.goto("/");
   await signIn(page);
   await read(page, "relations/summary");
@@ -223,9 +223,26 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
   await expect(page.getByRole("heading", { name: "路径 1 · 2 跳" })).toBeVisible();
   await page.getByText("第 1 跳证据 · 周谨宁 ↔ 林向衡").click();
   await expect(page.getByText("间隔 11 个月", { exact: true })).toBeVisible();
-  await page.getByText("第 2 跳证据 · 林向衡 ↔ 杜文舒").click();
-  await expect(page.getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
+  const secondProof = page.getByText("第 2 跳证据 · 林向衡 ↔ 杜文舒");
+  await secondProof.click();
+  await expect(secondProof.locator("..").getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
   await screenshot(page, "05-timemachine-path");
+  const nextContact = await create(page, "officials", { name: "何循远" });
+  await create(page, "manual-relations", {
+    official_a_id: c, official_b_id: nextContact, relation_type: "colleague_team", status: "confirmed", direction: "undirected",
+  });
+  await page.goto("/timeline");
+  await page.getByRole("combobox", { name: "起点人物", exact: true }).selectOption(a);
+  await page.getByRole("combobox", { name: "终点人物", exact: true }).selectOption(nextContact);
+  await page.getByLabel("最大跳数").selectOption("2");
+  await page.getByRole("button", { name: "查找最短路径" }).click();
+  await expect(page.getByText("此范围内没有可用的关系路径。")).toBeVisible();
+  await page.getByLabel("最大跳数").selectOption("3");
+  await page.getByRole("button", { name: "查找最短路径" }).click();
+  await expect(page.getByRole("heading", { name: "路径 1 · 3 跳" })).toBeVisible();
+  const thirdProof = page.getByText("第 3 跳证据 · 杜文舒 ↔ 何循远");
+  await thirdProof.click();
+  await expect(thirdProof.locator("..").getByText("已确认 · 搭班子", { exact: true })).toBeVisible();
   await page.goto("/orgs");
   await page.getByRole("button", { name: /洛汀市委办公室/ }).click();
   await expect(page.getByText("市党务办公室", { exact: true }).filter({ visible: true })).toBeVisible();
@@ -277,7 +294,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await tap(phone.getByRole("button", { name: "保存笔记" }));
     await expect(phone.getByText("已记一笔")).toBeVisible();
     await tap(phone.getByRole("link", { name: "粘贴", exact: true }));
-    await phone.getByLabel("公开履历原文").fill(sampleText);
+    await phone.getByLabel("公开履历原文", { exact: true }).fill(sampleText);
     await tap(phone.getByRole("button", { name: "加入采集队列" }));
     await expect(phone.getByRole("button", { name: "周谨宁 · 待人工核对" })).toBeVisible({ timeout: 12000 });
     await noOverflow(phone);
@@ -326,7 +343,7 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     const colleague = await create(page, "officials", { name: "方景舟", current_title: "栖云省地方志馆馆员" });
     await tenure(colleague, chronicle, "馆员", 199801, 199912, 3, "staff");
     await page.getByRole("button", { name: "直接粘贴文本 / 上传文件" }).click();
-    await page.getByLabel("公开履历原文").fill(followupText);
+    await page.getByLabel("公开履历原文", { exact: true }).fill(followupText);
     await page.getByRole("button", { name: "加入采集队列" }).click();
     await expect(page.getByRole("button", { name: "周谨宁 · 待人工核对" })).toHaveAttribute("aria-pressed", "true", { timeout: 12000 });
     await page.getByRole("radio", { name: /合并至 周谨宁/ }).check();
@@ -335,12 +352,15 @@ test("同库探索 · 桌面泳道、图谱、路径与手机研判及恢复", a
     await expect.soft(receipt.locator("strong")).toHaveText(String(count + 1), { timeout: 1600 });
     await receipt.getByRole("link", { name: "查看档案与证据" }).click();
     await expect(page.getByRole("heading", { name: "周谨宁", level: 1 })).toBeVisible();
-    await related.getByRole("link", { name: /沈怀舟/ }).click();
-    const comparison = page.getByRole("heading", { name: "人工研判与操作" }).locator("..");
-    await comparison.getByRole("button", { name: "确认关系" }).click();
-    await expect(comparison.getByRole("button", { name: "确认关系" })).toHaveCount(0);
+    await page.goto(`/graph?focus=${a}&compare=${d}`);
+    await expect(proof.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toBeVisible();
+    await proof.getByRole("button", { name: "确认关系" }).click();
+    await expect(proof.getByText("已确认", { exact: true })).toBeVisible();
     page.once("dialog", (dialog) => dialog.accept());
-    await comparison.getByRole("button", { name: "排除误报" }).click();
+    await proof.getByRole("button", { name: "排除误报" }).click();
+    await expect(proof.getByRole("heading", { name: "周谨宁 ↔ 沈怀舟" })).toHaveCount(0);
+    await page.goto(`/officials/${a}`);
+    await expect(related.getByRole("link", { name: /林向衡/ })).toBeVisible();
     await expect(related.getByRole("link", { name: /沈怀舟/ })).toHaveCount(0);
 
     const oldDept = await create(page, "orgs", {

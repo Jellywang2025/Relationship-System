@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { explain, jsonBody, requestJson } from "./api";
 import { IngestionReview } from "./IngestionReview";
+import { ImeForm, ImeTextarea } from "./ime";
 import {
   active, ingestion, sourceTypes, statuses, taskName, taskPath, type Detail, type Task,
   type TaskList,
@@ -73,7 +74,7 @@ function Entry({
     }
   }
 
-  return <form className="ingest-entry" onSubmit={submit}>
+  return <ImeForm className="ingest-entry" onSubmit={submit}>
     {mode === "single" && <>
       <label className="ingest-check"><input type="checkbox" checked={urlMode}
         onChange={(event) => setUrlMode(event.target.checked)} />使用百科词条链接</label>
@@ -83,8 +84,8 @@ function Entry({
       <p className="muted">按姓名优先查询维基百科，确切标题缺失时转查百度百科。</p>
     </>}
     {mode === "batch" && <>
-      <label>名单<textarea rows={4} maxLength={52000} placeholder="每行一人，可写「姓名，地区或职务」"
-        required value={names} onChange={(event) => { setNames(event.target.value); setBatch(undefined); }} /></label>
+      <label>名单<ImeTextarea rows={4} maxLength={52000} placeholder="每行一人，可写「姓名，地区或职务」"
+        required value={names} onValueChange={(value) => { setNames(value); setBatch(undefined); }} /></label>
       {batch && <section aria-label="名单预览" className="ingest-batch-preview">
         <strong>去重后 {batch.length} 人</strong>
         <ul>{batch.map((entry, index) => <li key={index}>{entry.input_name}
@@ -105,13 +106,13 @@ function Entry({
     <button className="button primary" disabled={busy || pending}>
       {pending ? "正在提交…" : mode === "batch" ? batch ? "确认加入队列" : "预览去重名单" : "加入采集队列"}
     </button>
-  </form>;
+  </ImeForm>;
 }
 
 function PasteForTask({ task, submit, busy }: {
   task: Detail; submit: (action: string, body?: object) => void; busy: boolean;
 }) {
-  return <form className="ingest-entry" onSubmit={(event) => {
+  return <ImeForm className="ingest-entry" onSubmit={(event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     submit("paste", { input_raw_text: form.get("raw"), source_url: task.paste_url });
@@ -119,7 +120,7 @@ function PasteForTask({ task, submit, busy }: {
     <label>粘贴公开履历原文<textarea name="raw" rows={6} required maxLength={100000} /></label>
     <p className="muted">抽取会将公开原文发送给已配置的模型。</p>
     <button className="button primary" disabled={busy}>提交原文并解析</button>
-  </form>;
+  </ImeForm>;
 }
 
 function ReviewReceipt({ official, name }: { official: string; name: string }) {
@@ -138,7 +139,7 @@ export function Ingestion() {
   const paste = parameters.get("mode") === "paste";
   const official = parameters.get("official") || undefined;
   const [mode, setMode] = useState<Mode>(paste ? "paste" : "batch");
-  const [editing, setEditing] = useState(paste);
+  const [editing, setEditing] = useState<boolean | undefined>(paste ? true : undefined);
   const [receipt, setReceipt] = useState<{ task: string; official: string; name: string }>();
   const [list, setList] = useState<TaskList>();
   const [batch, setBatch] = useState<string>();
@@ -167,6 +168,7 @@ export function Ingestion() {
         });
         if (controller.signal.aborted) return;
         setList(result);
+        setEditing((current) => current ?? result.items.length === 0);
         setLoadError("");
         setSelected((currentId) => result.items.some((item) => item.id === currentId) ? currentId :
           (result.items.find((item) => item.status === "pending_review") ?? result.items[0])?.id);
@@ -232,11 +234,13 @@ export function Ingestion() {
         <span className="ingest-count alert">待人工核对 {counts.pending_review ?? 0}</span>
         <span className="ingest-count risk">待粘贴 {counts.manual_paste_required ?? 0}</span>
         <span className="ingest-count running">处理中 {activeCount}</span>
-        <button className="button primary" type="button" onClick={() => { setMode("batch"); setEditing(!editing); }}>
+        <button className="button primary" type="button" onClick={() => {
+          setMode("batch"); setEditing(mode !== "batch" || !editing);
+        }}>
           <Plus size={16} aria-hidden="true" /> 新建批次 / 粘贴名单
         </button>
       </div>
-      {(editing || (list && total === 0)) && <Entry key={mode} mode={mode} official={official} add={(item) => {
+      {editing && <Entry key={mode} mode={mode} official={official} add={(item) => {
         setEditing(false); setBatch(item.batch_id ?? undefined); setOffset(0);
         setSelected(item.id); setManual(false); update();
       }} error={setError} busy={busy} />}

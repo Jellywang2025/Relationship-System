@@ -2,6 +2,7 @@ import { KeyRound } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { explain, jsonBody, requestJson } from "./api";
 import { Feedback, PageTitle } from "./Workspace";
+import { ImeForm } from "./ime";
 
 export function Account({ signedOut }: { signedOut: (notice: string) => void }) {
   const [error, setError] = useState("");
@@ -32,7 +33,7 @@ export function Account({ signedOut }: { signedOut: (notice: string) => void }) 
   return (
     <>
       <PageTitle title="账号安全" description="更改用于登录私有知识库的管理员密码。" />
-      <form className="stack account-form" onSubmit={submit}>
+      <ImeForm className="stack account-form" onSubmit={submit}>
         <fieldset className="panel" disabled={busy}>
           <legend><span><KeyRound size={19} aria-hidden="true" /> 修改密码</span></legend>
           <p className="muted section-intro">新密码至少 12 个字符。修改后需要在所有设备上重新登录。</p>
@@ -55,7 +56,7 @@ export function Account({ signedOut }: { signedOut: (notice: string) => void }) 
             <button className="button primary" type="submit">{busy ? "正在修改…" : "更新密码"}</button>
           </div>
         </fieldset>
-      </form>
+      </ImeForm>
     </>
   );
 }

@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { ImeForm, ImeInput, isImeKey } from "./ime";
 import { type Items, type Person, useLoad } from "./recordUi";
 
 const library = [
@@ -42,21 +43,21 @@ export function GlobalSearch({ controls }: { controls?: SearchControls }) {
   const suggestions = controls?.result ?? directSearch;
   return <div className="global-search" onFocus={() => setOpen(true)} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-  }} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}>
-    <form role="search" onSubmit={(event) => {
+  }} onKeyDown={(event) => { if (event.key === "Escape" && !isImeKey(event.nativeEvent)) setOpen(false); }}>
+    <ImeForm role="search" onSubmit={(event) => {
       event.preventDefault();
       setOpen(false);
       if (controls) controls.submit();
       else navigate({ pathname: "/", search });
     }}>
-      <input type="search" name="q" aria-label="全局搜索"
+      <ImeInput type="search" name="q" aria-label="全局搜索"
         placeholder={controls ? "搜索姓名、曾用名、机构、职务、标签或笔记…" : "搜索人物、机构或笔记…"}
-        maxLength={256} value={query} onChange={(event) => {
-          (controls?.change ?? setDraft)(event.target.value);
+        maxLength={256} value={query} onValueChange={(value) => {
+          (controls?.change ?? setDraft)(value);
           setOpen(true);
         }} />
       <button type="submit" aria-label="搜索"><Search size={18} aria-hidden="true" /></button>
-    </form>
+    </ImeForm>
     {open && search && (suggestions.busy || suggestions.error || suggestions.data) &&
       <section className="global-search-results" aria-label="全局搜索结果">
         {suggestions.busy && <p role="status">正在搜索…</p>}

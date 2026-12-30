@@ -7,6 +7,7 @@ import {
 } from "./ingestionApi";
 import { ranks, roles, useLoad, type Education, type Items } from "./recordUi";
 import { Feedback } from "./Workspace";
+import { ImeForm, ImeInput, ImeTextarea } from "./ime";
 
 type EditedRow = ReviewRow & {
   key: number; remember_alias?: boolean; newOrg?: string; region?: string; group?: string;
@@ -59,14 +60,15 @@ function changeRow(row: EditedRow, change: Partial<EditedRow>): EditedRow {
   return updated;
 }
 
-function DateEdit({ title, value, change, disabled }: {
-  title: string; value: number | null; change: (value: number | null) => void; disabled?: boolean;
+function DateEdit({ title, value, change, disabled, yearOnly = false }: {
+  title: string; value: number | null; change: (value: number | null) => void; disabled?: boolean; yearOnly?: boolean;
 }) {
-  return <label>{title}<input aria-label={title} inputMode="numeric" type="text" maxLength={6}
-    pattern="[0-9]{4}([0-9]{2})?" placeholder="年份或年月" disabled={disabled}
-    value={value ?? ""} onChange={(event) => {
-      const digits = event.target.value;
-      if (/^\d{0,6}$/.test(digits)) change(digits === "" ? null : Number(digits));
+  const maxLength = yearOnly ? 4 : 6;
+  return <label>{title}<ImeInput inputMode="numeric" maxLength={maxLength}
+    pattern={yearOnly ? undefined : "[0-9]{4}([0-9]{2})?"} placeholder={yearOnly ? undefined : "年份或年月"}
+    disabled={disabled} value={value === null ? "" : String(value)} onValueChange={(text) => {
+      const digits = text.replace(/[０-９]/gu, (digit) => String(digit.charCodeAt(0) - 0xff10));
+      if (/^\d*$/.test(digits) && digits.length <= maxLength) change(digits === "" ? null : Number(digits));
     }} /></label>;
 }
 
@@ -89,19 +91,19 @@ function PortraitEdit({ profile, evidence, regions, suggested, edit }: {
   }, { education_quotes: profile.education.map((_, i) => i === index ? quote : evidence.education_quotes[i] ?? null) });
   return <>
     <div className="ingest-fields">
-      <label>性别<input value={profile.gender ?? ""} maxLength={256}
-        onChange={(event) => edit({ gender: event.target.value || null })} /></label>
-      <label>性别原文<input value={evidence.gender_quote ?? ""} maxLength={1800}
-        onChange={(event) => edit({ gender: profile.gender }, { gender_quote: event.target.value || null })} /></label>
-      <label>民族<input value={profile.ethnicity ?? ""} maxLength={256}
-        onChange={(event) => edit({ ethnicity: event.target.value || null })} /></label>
-      <label>民族原文<input value={evidence.ethnicity_quote ?? ""} maxLength={1800}
-        onChange={(event) => edit({ ethnicity: profile.ethnicity }, { ethnicity_quote: event.target.value || null })} /></label>
-      <label>原文籍贯<input value={evidence.hometown_text ?? ""} maxLength={256}
-        onChange={(event) => edit({ hometown_region_id: null }, { hometown_text: event.target.value || null })} /></label>
-      <label>籍贯原文<input value={evidence.hometown_quote ?? ""} maxLength={1800}
-        onChange={(event) => edit({ hometown_region_id: profile.hometown_region_id },
-          { hometown_quote: event.target.value || null })} /></label>
+      <label>性别<ImeInput value={profile.gender ?? ""} maxLength={256}
+        onValueChange={(text) => edit({ gender: text || null })} /></label>
+      <label>性别原文<ImeInput value={evidence.gender_quote ?? ""} maxLength={1800}
+        onValueChange={(text) => edit({ gender: profile.gender }, { gender_quote: text || null })} /></label>
+      <label>民族<ImeInput value={profile.ethnicity ?? ""} maxLength={256}
+        onValueChange={(text) => edit({ ethnicity: text || null })} /></label>
+      <label>民族原文<ImeInput value={evidence.ethnicity_quote ?? ""} maxLength={1800}
+        onValueChange={(text) => edit({ ethnicity: profile.ethnicity }, { ethnicity_quote: text || null })} /></label>
+      <label>原文籍贯<ImeInput value={evidence.hometown_text ?? ""} maxLength={256}
+        onValueChange={(text) => edit({ hometown_region_id: null }, { hometown_text: text || null })} /></label>
+      <label>籍贯原文<ImeInput value={evidence.hometown_quote ?? ""} maxLength={1800}
+        onValueChange={(text) => edit({ hometown_region_id: profile.hometown_region_id },
+          { hometown_quote: text || null })} /></label>
       <label>标准籍贯<select value={profile.hometown_region_id ?? ""}
         onChange={(event) => edit({ hometown_region_id: event.target.value || null })}>
         <option value="">暂不记录</option>
@@ -120,22 +122,18 @@ function PortraitEdit({ profile, evidence, regions, suggested, edit }: {
         const quote = evidence.education_quotes[index] ?? null;
         return <div className="ingest-row-edit" key={index}>
           <div className="ingest-fields">
-            <label>院校<input value={row.school} maxLength={256}
-              onChange={(event) => changeEducation(index, { ...row, school: event.target.value }, quote)} /></label>
+            <label>院校<ImeInput value={row.school} maxLength={256}
+              onValueChange={(text) => changeEducation(index, { ...row, school: text }, quote)} /></label>
             {([["major", "专业"], ["degree", "学历"]] as const).map(([field, label]) => <label key={field}>
-              {label}<input value={row[field] ?? ""} maxLength={256}
-                onChange={(event) => changeEducation(index, { ...row, [field]: event.target.value || null }, quote)} />
+              {label}<ImeInput value={row[field] ?? ""} maxLength={256}
+                onValueChange={(text) => changeEducation(index, { ...row, [field]: text || null }, quote)} />
             </label>)}
-            {([["start_year", "入学年份"], ["end_year", "毕业年份"]] as const).map(([field, label]) => <label key={field}>
-              {label}<input inputMode="numeric" maxLength={4} value={row[field] ?? ""}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (/^\d{0,4}$/.test(value)) changeEducation(index, { ...row, [field]: value ? Number(value) : null }, quote);
-                }} />
-            </label>)}
+            {([["start_year", "入学年份"], ["end_year", "毕业年份"]] as const).map(([field, label]) =>
+              <DateEdit key={field} title={label} yearOnly value={row[field]}
+                change={(year) => changeEducation(index, { ...row, [field]: year }, quote)} />)}
           </div>
-          <label>教育原文<textarea value={quote ?? ""} rows={2} maxLength={1800}
-            onChange={(event) => changeEducation(index, row, event.target.value || null)} /></label>
+          <label>教育原文<ImeTextarea value={quote ?? ""} rows={2} maxLength={1800}
+            onValueChange={(text) => changeEducation(index, row, text || null)} /></label>
           <button className="button subtle" type="button" onClick={() => edit({
             education: profile.education.filter((_, i) => i !== index),
           }, { education_quotes: evidence.education_quotes.filter((_, i) => i !== index) })}>移除此项</button>
@@ -163,8 +161,8 @@ function OrganizationEdit({ row, organizations, edit }: {
       <option value="new">新建标准机构</option>
     </select></label>
     {row.newOrg !== undefined && <>
-      <label>标准机构名称<input required maxLength={256} value={row.newOrg}
-        onChange={(event) => edit({ newOrg: event.target.value })} /></label>
+      <label>标准机构名称<ImeInput required maxLength={256} value={row.newOrg}
+        onValueChange={(text) => edit({ newOrg: text })} /></label>
       <label>所属行政区划<select required value={row.region ?? ""}
         onChange={(event) => edit({ region: event.target.value })}>
         <option value="">请选择</option>
@@ -192,10 +190,10 @@ function EditRow({ row, organizations, edit, remove, canGroup, merging, existing
         edit({ record_kind, role_type: record_kind === "employment" ? "other" : "student" });
       }}>{Object.entries(recordKinds).map(([value, label]) =>
         <option key={value} value={value}>{label}</option>)}</select></label>
-      <label>原始机构名<input value={row.raw_org_name ?? ""} maxLength={256}
-        onChange={(event) => edit({ raw_org_name: event.target.value || null })} /></label>
-      <label>职务或学习内容<input value={row.title} required maxLength={256}
-        onChange={(event) => edit({ title: event.target.value })} /></label>
+      <label>原始机构名<ImeInput value={row.raw_org_name ?? ""} maxLength={256}
+        onValueChange={(text) => edit({ raw_org_name: text || null })} /></label>
+      <label>职务或学习内容<ImeInput value={row.title} required maxLength={256}
+        onValueChange={(text) => edit({ title: text })} /></label>
       <OrganizationEdit row={row} organizations={organizations} edit={edit} />
       <DateEdit title="开始年月" value={row.start_ym} change={(start_ym) => edit({ start_ym })} />
       <DateEdit title="结束年月" value={row.end_ym} disabled={row.is_current}
@@ -206,9 +204,9 @@ function EditRow({ row, organizations, edit, remove, canGroup, merging, existing
         onChange={(event) => edit({ is_concurrent: event.target.checked })} />同期兼职</label>
       <label className="ingest-check"><input type="checkbox" checked={row.is_acting}
         onChange={(event) => edit({ is_acting: event.target.checked })} />代理或挂职</label>
-      <label>明确服务对象<input value={row.explicit_principal_name ?? ""} maxLength={256}
-        onChange={(event) => edit({
-          explicit_principal_name: event.target.value || null, confirm_role_change: false,
+      <label>明确服务对象<ImeInput value={row.explicit_principal_name ?? ""} maxLength={256}
+        onValueChange={(text) => edit({
+          explicit_principal_name: text || null, confirm_role_change: false,
           principalEdited: true,
         })} /></label>
       {row.record_kind === "employment" && <label>任职角色<select value={row.role_type}
@@ -229,8 +227,8 @@ function EditRow({ row, organizations, edit, remove, canGroup, merging, existing
           <option key={group} value={group}>任期组 {group}</option>)}
       </select></label>}
     </div>
-    <label>原文摘录<textarea required value={row.source_quote} rows={2} maxLength={1800}
-      onChange={(event) => edit({ source_quote: event.target.value })} /></label>
+    <label>原文摘录<ImeTextarea required value={row.source_quote} rows={2} maxLength={1800}
+      onValueChange={(text) => edit({ source_quote: text })} /></label>
     <label className="ingest-check"><input type="checkbox" checked={row.confirm_date_evidence ?? false}
       onChange={(event) => edit({ confirm_date_evidence: event.target.checked })} />
       已人工核对这段履历的日期与出处</label>
@@ -249,6 +247,7 @@ export function IngestionReview({ task, busy, next, submit }: {
   });
   const [evidence, setEvidence] = useState<ProfileEvidence>(draft?.profile_evidence ?? { education_quotes: [] });
   const [rows, setRows] = useState<EditedRow[]>((draft?.tenures ?? []).map((row, key) => ({ ...row, key })));
+  const [tenureEditorOpen, setTenureEditorOpen] = useState(() => rows.some((row) => !row.title || !row.source_quote));
   const nextKey = useRef(rows.length);
   const [decision, decide] = useState<{ name: string; choice: Choice }>();
   const [profileConfirmed, confirmProfile] = useState<Partial<ProfileValues>>({});
@@ -326,7 +325,7 @@ export function IngestionReview({ task, busy, next, submit }: {
   const warnings = rows.filter((row) => row.date_warning).length +
     rows.filter((row) => row.principal_candidate).length + aliases.size +
     (matches.length ? 1 : 0) + (draft?.status_candidate || draft?.birth_warning ? 1 : 0) + Number(hometownPending);
-  return <form onSubmit={(event) => {
+  return <ImeForm onSubmit={(event) => {
     event.preventDefault();
     const tenures = rows.map((row) => ({
       record_kind: row.record_kind, raw_org_name: row.raw_org_name, title: row.title,
@@ -384,8 +383,8 @@ export function IngestionReview({ task, busy, next, submit }: {
       <details open={!draft} className="ingest-row-edit">
         <summary>{official.name || "人物资料"} · 编辑资料{hometownPending ? " · 籍贯待选择" : ""}</summary>
         <div className="ingest-fields">
-          <label>人物姓名<input value={official.name} required maxLength={256}
-            onChange={(event) => setOfficial({ ...official, name: event.target.value })} /></label>
+          <label>人物姓名<ImeInput value={official.name} required maxLength={256}
+            onValueChange={(name) => setOfficial((current) => ({ ...current, name }))} /></label>
           <DateEdit title="出生年月" value={official.birth_ym} change={(birth_ym) => editProfile({ birth_ym })} />
           <label>人物状态<select value={official.current_status ?? ""} onChange={(event) =>
             editProfile({ current_status: event.target.value || null })}>
@@ -472,8 +471,8 @@ export function IngestionReview({ task, busy, next, submit }: {
           </tr>)}</tbody>
         </table></div>
       </section>
-      {rows.length > 0 && <details className="ingest-row-edit"
-        open={rows.some((row) => !row.title || !row.source_quote)}>
+      {rows.length > 0 && <details className="ingest-row-edit" open={tenureEditorOpen}
+        onToggle={(event) => setTenureEditorOpen(event.currentTarget.open)}>
         <summary>逐条编辑履历</summary>
         {rows.map((row) => <EditRow key={row.key} row={row} organizations={organizations} merging={!!target}
         existingRank={target ? diff[row.key]?.existing_rank_level : undefined}
@@ -488,6 +487,7 @@ export function IngestionReview({ task, busy, next, submit }: {
       <button className="button secondary" type="button" onClick={() => {
         const key = nextKey.current++;
         setRows((previous) => [...previous, { ...vacantRow, key }]);
+        setTenureEditorOpen(true);
       }}>添加履历段</button>
     </div>
     <footer className="ingest-review-footer">
@@ -499,5 +499,5 @@ export function IngestionReview({ task, busy, next, submit }: {
         确认入库{next && " · 下一条 " + next}
       </button>
     </footer>
-  </form>;
+  </ImeForm>;
 }

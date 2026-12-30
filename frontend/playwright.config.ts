@@ -31,6 +31,7 @@ export default defineConfig({
     cwd: root,
     url: baseURL + "/api/health",
     reuseExistingServer: false,
+    timeout: process.env.APP_E2E_SCALE === "1" ? 180_000 : 60_000,
     env: {
       APP_DB_PATH: resolve(runDir, "browser.sqlite"),
       APP_SECRET_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),
